@@ -1,4 +1,4 @@
-"""Typer CLI entrypoints for bornomala-tok (profile, mine, merge, init-embed)."""
+"""Typer CLI entrypoints for tokgraft (profile, mine, merge, init-embed)."""
 
 from __future__ import annotations
 
@@ -8,12 +8,12 @@ import typer
 from rich.console import Console
 from rich.panel import Panel
 
-from bornomala_tok import __version__
+from tokgraft import __version__
 
 console = Console()
 
 app = typer.Typer(
-    name="bornomala-tok",
+    name="tokgraft",
     help="Bengali Tokenizer Surgery & Fertility Suite for Open-Weight LLMs.",
     no_args_is_help=True,
     add_completion=False,
@@ -22,7 +22,7 @@ app = typer.Typer(
 
 def _version_callback(value: bool) -> None:
     if value:
-        console.print(f"bornomala-tok [bold cyan]v{__version__}[/bold cyan]")
+        console.print(f"tokgraft [bold cyan]v{__version__}[/bold cyan]")
         raise typer.Exit(code=0)
 
 
@@ -31,7 +31,7 @@ def _not_implemented_yet(command_name: str, stage: str, phase: str) -> None:
         Panel(
             f"[bold yellow]{command_name}[/bold yellow] ({stage}) is scaffolded "
             f"and scheduled for implementation in [bold]{phase}[/bold].",
-            title="bornomala-tok scaffold",
+            title="tokgraft scaffold",
             border_style="yellow",
         )
     )
@@ -45,13 +45,13 @@ def main(
         typer.Option(
             "--version",
             "-V",
-            help="Show the bornomala-tok version and exit.",
+            help="Show the tokgraft version and exit.",
             callback=_version_callback,
             is_eager=True,
         ),
     ] = None,
 ) -> None:
-    """bornomala-tok CLI root callback."""
+    """tokgraft CLI root callback."""
 
 
 @app.command("profile")

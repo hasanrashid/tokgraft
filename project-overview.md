@@ -1,8 +1,8 @@
-# bornomala-tok
+# tokgraft
 
 **Bengali Tokenizer Surgery & Fertility Suite for Open-Weight LLMs**
 
-`bornomala-tok` is an open-source CLI and Python toolkit designed to eliminate the Bengali **"reading tax"** on open-weight large language models (Qwen, Llama, and Gemma). It audits how severely Bengali text fragments, cleans invisible script inconsistencies, safely expands model vocabularies without breaking chat templates, and initializes new token embeddings so models adapt quickly without forgetting what they already know.
+`tokgraft` is an open-source CLI and Python toolkit designed to eliminate the Bengali **"reading tax"** on open-weight large language models (Qwen, Llama, and Gemma). It audits how severely Bengali text fragments, cleans invisible script inconsistencies, safely expands model vocabularies without breaking chat templates, and initializes new token embeddings so models adapt quickly without forgetting what they already know.
 
 ---
 
@@ -22,7 +22,7 @@ Every LLM reads and writes by chopping text into small pieces (tokens) from a bu
 
 ## The Solution: A 4-Stage Safe Dictionary Upgrade
 
-Rather than a blunt patch, `bornomala-tok` upgrades an LLM's Bengali vocabulary through four verifiable, inspectable stages:
+Rather than a blunt patch, `tokgraft` upgrades an LLM's Bengali vocabulary through four verifiable, inspectable stages:
 
 ```text
 [Raw Bengali Corpora] ──► (1. PROFILER) ──► Baseline Audit Report (JSON / CSV / CLI Table)
@@ -64,7 +64,7 @@ Performs custom-fit dictionary expansion while strictly preserving existing spec
 
 ### Stage 4: Norm-Preserving Embedding Initialization
 
-Instead of leaving new tokens as blank slates, `bornomala-tok` initializes each new embedding $\mathbf{e}_{\text{new}}$ from its constituent subword embeddings $\mathbf{e}_1, \dots, \mathbf{e}_k$ and corrects two critical training hazards:
+Instead of leaving new tokens as blank slates, `tokgraft` initializes each new embedding $\mathbf{e}_{\text{new}}$ from its constituent subword embeddings $\mathbf{e}_1, \dots, \mathbf{e}_k$ and corrects two critical training hazards:
 
 * **L2 Norm Preservation:** Averaging $k$ nearly orthogonal subword vectors ($\mathbf{e}_{\text{new}} = \frac{1}{k}\sum_{i=1}^{k} \mathbf{e}_i$) shrinks the L2 norm by roughly $\frac{1}{\sqrt{k}}$, dampening attention logits. We rescale each new vector to match the mean L2 norm of existing lexical embeddings:
 
@@ -77,7 +77,7 @@ Instead of leaving new tokens as blank slates, `bornomala-tok` initializes each 
 
 ## Tech Stack & Why Python
 
-`bornomala-tok` uses **Python as the orchestration and tensor-surgery layer**, while delegating all heavy string and BPE computation to **compiled Rust (`tokenizers`) and C++ (`sentencepiece`)** underneath:
+`tokgraft` uses **Python as the orchestration and tensor-surgery layer**, while delegating all heavy string and BPE computation to **compiled Rust (`tokenizers`) and C++ (`sentencepiece`)** underneath:
 
 * **Native Weight Surgery:** `torch`, `safetensors`, and `transformers` provide direct, universal access to `embed_tokens`, L2 norm scaling, and `tie_weights()` across Qwen, Llama, and Gemma.
 * **Direct Tokenizer Internals:** Native bindings to Rust-backed `tokenizers` (for `tokenizer.json` BPE graphs) and C++ `sentencepiece` + `protobuf` (for `ModelProto` surgery).
@@ -89,8 +89,8 @@ Instead of leaving new tokens as blank slates, `bornomala-tok` initializes each 
 ## Project Structure
 
 ```text
-bornomala-tok/
-├── src/bornomala_tok/
+tokgraft/
+├── src/tokgraft/
 │   ├── cli.py           # Typer CLI entrypoints (profile, mine, merge, init-embed)
 │   ├── schemas.py       # Pydantic models for audit metrics & surgery configs
 │   ├── profiler/        # Fertility, CIR, Bytes-per-Token, & byte-fallback audit

@@ -1,4 +1,4 @@
-"""Shared Pydantic schemas for bornomala-tok audit metrics and surgery configurations.
+"""Shared Pydantic schemas for tokgraft audit metrics and surgery configurations.
 
 Concrete domain models will be added incrementally across roadmap phases:
 - Phase 1: Cross-model fertility, BPT, byte-fallback, and CIR audit schemas.
@@ -11,7 +11,7 @@ from __future__ import annotations
 from pydantic import BaseModel, ConfigDict
 
 
-class BornomalaBaseModel(BaseModel):
+class TokgraftBaseModel(BaseModel):
     """Strict base Pydantic model preventing silent configuration drift."""
 
     model_config = ConfigDict(
@@ -20,4 +20,4 @@ class BornomalaBaseModel(BaseModel):
     )
 
 
-__all__ = ["BornomalaBaseModel"]
+__all__ = ["TokgraftBaseModel"]

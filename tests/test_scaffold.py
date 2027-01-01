@@ -1,4 +1,4 @@
-"""Smoke tests verifying the bornomala-tok project scaffold."""
+"""Smoke tests verifying the tokgraft project scaffold."""
 
 from __future__ import annotations
 
@@ -9,25 +9,25 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-import bornomala_tok
-from bornomala_tok.cli import app
-from bornomala_tok.schemas import BornomalaBaseModel
+import tokgraft
+from tokgraft.cli import app
+from tokgraft.schemas import TokgraftBaseModel
 
 runner = CliRunner()
 
 
 def test_package_version() -> None:
-    assert bornomala_tok.__version__ == "0.1.0"
+    assert tokgraft.__version__ == "0.1.0"
 
 
 @pytest.mark.parametrize(
     "subpackage",
     [
-        "bornomala_tok.profiler",
-        "bornomala_tok.normalizer",
-        "bornomala_tok.miner",
-        "bornomala_tok.surgery",
-        "bornomala_tok.init_embed",
+        "tokgraft.profiler",
+        "tokgraft.normalizer",
+        "tokgraft.miner",
+        "tokgraft.surgery",
+        "tokgraft.init_embed",
     ],
 )
 def test_subpackages_importable(subpackage: str) -> None:
@@ -36,7 +36,7 @@ def test_subpackages_importable(subpackage: str) -> None:
 
 
 def test_base_schema_forbids_extra_fields() -> None:
-    class SampleConfig(BornomalaBaseModel):
+    class SampleConfig(TokgraftBaseModel):
         vocab_budget: int
 
     cfg = SampleConfig(vocab_budget=4000)

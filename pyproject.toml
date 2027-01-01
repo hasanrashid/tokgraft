@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bornomala-tok"
+name = "tokgraft"
 version = "0.1.0"
 description = "Bengali Tokenizer Surgery & Fertility Suite for Open-Weight LLMs"
 readme = "README.md"
@@ -58,18 +58,17 @@ dev = [
     "ruff>=0.4.0",
 ]
 all = [
-    "bornomala-tok[embed,train,dev]",
+    "tokgraft[embed,train,dev]",
 ]
 
 [project.scripts]
-bornomala-tok = "bornomala_tok.cli:app"
-bornomala = "bornomala_tok.cli:app"
+tokgraft = "tokgraft.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-bornomala_tok = ["py.typed"]
+tokgraft = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

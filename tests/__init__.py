@@ -1,1 +1,1 @@
-"""Automated test suite for bornomala-tok."""
+"""Automated test suite for tokgraft."""

@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for bornomala-tok."""
+"""Shared pytest fixtures for tokgraft."""
 
 from __future__ import annotations
 
