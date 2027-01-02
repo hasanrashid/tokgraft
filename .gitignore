@@ -28,6 +28,7 @@ htmlcov/
 artifacts/
 outputs/
 checkpoints/
+*_audit.json
 *.safetensors
 *.bin
 *.pt

@@ -46,9 +46,25 @@ def test_base_schema_forbids_extra_fields() -> None:
         SampleConfig(vocab_budget=4000, unexpected_field="boom")  # type: ignore[call-arg]
 
 
-def test_benchmark_slice_directories_exist(benchmarks_dir: Path) -> None:
+def test_benchmark_slice_files_exist(benchmarks_dir: Path) -> None:
     for slice_name in ("formal", "literary", "colloquial"):
-        assert (benchmarks_dir / slice_name).is_dir()
+        slice_file = benchmarks_dir / f"{slice_name}.txt"
+        assert slice_file.is_file()
+        lines = [line.strip() for line in slice_file.read_text(encoding="utf-8").splitlines()]
+        non_empty = [line for line in lines if line]
+        assert len(non_empty) >= 10
+
+
+def test_prompts_directory_exists(prompts_dir: Path) -> None:
+    assert prompts_dir.is_dir()
+    assert (prompts_dir / "README.md").is_file()
+
+
+def test_persistent_agent_rules_exist(project_root: Path) -> None:
+    agents_md = project_root / "AGENTS.md"
+    assert agents_md.is_file()
+    content = agents_md.read_text(encoding="utf-8")
+    assert "Prompt-as-Code" in content
 
 
 def test_cli_version() -> None:
@@ -64,10 +80,17 @@ def test_cli_root_help() -> None:
         assert cmd in result.stdout
 
 
+def test_cli_profile_help() -> None:
+    result = runner.invoke(app, ["profile", "--help"])
+    assert result.exit_code == 0
+    assert "--models" in result.stdout
+    assert "--benchmarks-dir" in result.stdout
+    assert "--output" in result.stdout
+
+
 @pytest.mark.parametrize(
     ("command", "expected_phase"),
     [
-        ("profile", "Phase 1"),
         ("mine", "Phase 2"),
         ("merge", "Phase 2"),
         ("init-embed", "Phase 3"),
