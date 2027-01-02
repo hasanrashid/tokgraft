@@ -129,6 +129,26 @@ def test_direct_add_keeps_conjuncts_whole(
     assert report.after_audit.overall_cir > report.before_audit.overall_cir
 
 
+def test_direct_add_space_joins_the_word(
+    byte_level_merge: tuple[MinedVocabulary, MergeReport, Path],
+) -> None:
+    """` করে` is one token, so the space before a word is not a token of its own."""
+    vocab, _, out = byte_level_merge
+    if vocab.strategy != "direct_add":
+        pytest.skip("space-prefixed pieces are mined for direct_add")
+    merged = _loader(str(out))
+    spaced = [t.text for t in vocab.tokens if t.text.startswith(" ")]
+    assert spaced
+    for text in spaced:
+        assert merged.encode(text, add_special_tokens=False) == [
+            merged.convert_tokens_to_ids(text)
+        ]
+    # In running text the mined space-prefixed piece is used, not a lone space.
+    sentence = "আমি" + spaced[0]
+    tokens = [merged.decode([i]) for i in merged.encode(sentence, add_special_tokens=False)]
+    assert spaced[0] in tokens and " " not in tokens
+
+
 # ---------------------------------------------------------------------------
 # SentencePiece (Gemma)
 # ---------------------------------------------------------------------------
@@ -177,6 +197,25 @@ def test_sentencepiece_appends_pieces(
     merged = _loader(str(out))
     for text in ("শিক্ষা জাতির মেরুদণ্ড", "আমার সোনার বাংলা"):
         assert list(processor.encode(text)) == merged.encode(text, add_special_tokens=False)
+
+
+def test_sentencepiece_stores_space_pieces_with_marker(
+    sp_merge: tuple[MinedVocabulary, MergeReport, Path],
+) -> None:
+    """A mined ` করে` becomes the piece `▁করে`, reachable from text with a space."""
+    vocab, report, out = sp_merge
+    if vocab.strategy != "direct_add":
+        pytest.skip("space-prefixed pieces are mined for direct_add")
+    spaced = [t.text for t in vocab.tokens if t.text.startswith(" ")]
+    assert spaced
+    pieces = {p.piece for p in _proto(out / "tokenizer.model").pieces}
+    merged = _loader(str(out))
+    for text in spaced:
+        assert "\u2581" + text[1:] in pieces
+        assert " " + text[1:] not in pieces
+    assert report.safety.unreachable_tokens == []
+    ids = merged.encode("আমি" + spaced[0], add_special_tokens=False)
+    assert ids[-1] == merged.convert_tokens_to_ids("\u2581" + spaced[0][1:])
 
 
 def test_sentencepiece_keeps_control_and_byte_ids(

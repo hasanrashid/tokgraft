@@ -146,10 +146,20 @@ def _reachable_after_carrier(merged: Any, text: str, token_id: int) -> bool:
     return False
 
 
+def _reachable_after_anchor(merged: Any, source: str, token_id: int) -> bool:
+    """A `▁করে` piece only follows other text: some tokenizers drop a leading space.
+
+    So `.` + ` করে` must end with the piece's own ID.
+    """
+    ids = _encode(merged, "." + source)
+    return bool(ids) and ids[-1] == token_id and _decode(merged, ids[:-1]).strip() == "."
+
+
 def find_unreachable(merged: Any, new_tokens: Mapping[str, int], family: str) -> list[str]:
     """A new token is reachable only if encoding its text alone gives exactly [its ID].
 
-    SentencePiece may put one word-start piece (`▁`) in front.
+    SentencePiece may put one word-start piece (`▁`) in front. Space-prefixed pieces
+    (` করে` for Byte-Level BPE, `▁করে` for SentencePiece) are encoded with their space.
     """
     unreachable: list[str] = []
     space_id: int | None = None
@@ -157,10 +167,14 @@ def find_unreachable(merged: Any, new_tokens: Mapping[str, int], family: str) ->
         converted = merged.convert_tokens_to_ids(SP_SPACE)
         space_id = converted if isinstance(converted, int) else None
     for text, token_id in new_tokens.items():
-        ids = _encode(merged, text)
+        # `▁করে` (SentencePiece) is what ` করে` becomes; encode it the way text reaches it.
+        source = " " + text[1:] if family == "sentencepiece" and text.startswith(SP_SPACE) else text
+        ids = _encode(merged, source)
         if ids == [token_id]:
             continue
         if space_id is not None and ids == [space_id, token_id]:
+            continue
+        if source != text and _reachable_after_anchor(merged, source, token_id):
             continue
         if text and unicodedata.category(text[0]) in ("Mn", "Mc") and _reachable_after_carrier(
             merged, text, token_id

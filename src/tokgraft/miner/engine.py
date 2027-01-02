@@ -137,6 +137,49 @@ def count_bengali_words(lines: Iterable[str]) -> Counter[str]:
     return counts
 
 
+def count_word_contexts(lines: Iterable[str]) -> tuple[Counter[str], Counter[str]]:
+    """Count each Bengali word twice over: after a space, and anywhere else.
+
+    Example: in `আমি করে, (করে` the word `করে` is counted once after a space and once
+    bare (after `(`). Most words in running text follow a space, and Byte-Level BPE glues
+    that space to the next piece, so space-prefixed pieces (` করে`) are worth mining.
+    """
+    spaced: Counter[str] = Counter()
+    bare: Counter[str] = Counter()
+    for line in lines:
+        for match in BENGALI_WORD_RE.finditer(line):
+            start = match.start()
+            if start > 0 and line[start - 1] == " ":
+                spaced[match.group()] += 1
+            else:
+                bare[match.group()] += 1
+    return spaced, bare
+
+
+def is_space_prefixed_piece(piece: str) -> bool:
+    """True for a mined piece that starts a word after a space, such as ` করে`."""
+    rest = piece[1:]
+    return piece.startswith(" ") and is_bengali_piece(rest) and is_boundary_aligned(rest)
+
+
+def _spaced_prefix_frequencies(
+    pieces: Iterable[str], spaced_words: Counter[str]
+) -> Counter[str]:
+    """How often each piece starts a word that follows a space.
+
+    Example: `করে` starts ` করে`, ` করেন` and ` করেছিলেন`, so its count is the sum of theirs.
+    """
+    wanted = set(pieces)
+    longest = max((len(p) for p in wanted), default=0)
+    counts: Counter[str] = Counter()
+    for word, freq in spaced_words.items():
+        for end in range(1, min(len(word), longest) + 1):
+            prefix = word[:end]
+            if prefix in wanted:
+                counts[prefix] += freq
+    return counts
+
+
 # ---------------------------------------------------------------------------
 # Base tokenizer helpers
 # ---------------------------------------------------------------------------
@@ -271,10 +314,13 @@ class _Simulation:
 def _simulate_added_tokens(
     base: Tokenizer,
     candidates: Sequence[str],
-    words: Sequence[tuple[str, int]],
+    texts_with_freq: Sequence[tuple[str, int]],
     base_counts: Sequence[int],
 ) -> _Simulation:
-    """Encode words with the base tokenizer plus `candidates` as added tokens.
+    """Encode word texts with the base tokenizer plus `candidates` as added tokens.
+
+    Each text is a word as it appears in running text: after a space (` করে`) or bare
+    (`করে`, at a line start or after punctuation), with its own frequency.
 
     For each candidate: tokens saved (shared among the new tokens in a word), and how often
     a match starts or ends inside a letter cluster (for example `লক` matching the start of
@@ -290,9 +336,9 @@ def _simulate_added_tokens(
     misaligned: dict[str, float] = dict.fromkeys(candidates, 0.0)
     occurrences: dict[str, float] = dict.fromkeys(candidates, 0.0)
 
-    texts = [" " + w for w, _ in words]
+    texts = [t for t, _ in texts_with_freq]
     encodings = augmented.encode_batch(texts, add_special_tokens=False)
-    for (text, (_, freq), base_n, enc) in zip(texts, words, base_counts, encodings, strict=True):
+    for (text, freq), base_n, enc in zip(texts_with_freq, base_counts, encodings, strict=True):
         new_positions = [
             (i, tid) for i, tid in enumerate(enc.ids) if tid >= start_id and tid in id_to_text
         ]
@@ -317,6 +363,8 @@ def _mine_direct_add(
     base: Tokenizer,
     family: TokenizerFamily,
     words: Counter[str],
+    spaced_words: Counter[str],
+    bare_words: Counter[str],
     num_tokens: int,
     max_misaligned_rate: float,
     refine_rounds: int,
@@ -326,10 +374,19 @@ def _mine_direct_add(
     piece_freqs = _piece_frequencies(bpe, words)
     for piece, freq in count_conjuncts_and_syllables(words).items():
         piece_freqs[piece] = max(piece_freqs[piece], freq)
-    pool_texts = [
+    bare_pool = [
         p for p, f in piece_freqs.items()
         if f >= 2 and len(p) >= 2 and is_bengali_piece(p) and is_boundary_aligned(p)
     ]
+    # Space-prefixed variants (` করে`): the base tokenizer glues the space before a word to
+    # its first piece, so a bare `করে` token would leave the space as a token of its own
+    # (` করেছিলেন` -> ` ` + `করে` + `ছিলেন`). Single letters count too (` ক`).
+    single_letters = {w[0] for w in spaced_words if is_boundary_aligned(w[0])}
+    spaced_freqs = _spaced_prefix_frequencies([*bare_pool, *single_letters], spaced_words)
+    for piece, freq in spaced_freqs.items():
+        if freq >= 2:
+            piece_freqs[" " + piece] = freq
+    pool_texts = bare_pool + [" " + p for p, f in spaced_freqs.items() if f >= 2]
     base_counts = _token_counts(base, pool_texts)
     skipped_existing = sum(1 for n in base_counts if n <= 1)
     pool = sorted(
@@ -345,14 +402,21 @@ def _mine_direct_add(
         return [MinedToken(text=c.text, score=c.score) for c in pool[:num_tokens]], skipped_existing
 
     # Refine with the real base tokenizer (Byte-Level BPE: candidates become added tokens).
-    top_words = words.most_common(simulation_words)
-    word_base_counts = _token_counts(base, [" " + w for w, _ in top_words])
+    texts_with_freq: list[tuple[str, int]] = []
+    for word, _ in words.most_common(simulation_words):
+        if spaced_words[word]:
+            texts_with_freq.append((" " + word, spaced_words[word]))
+        if bare_words[word]:
+            texts_with_freq.append((word, bare_words[word]))
+    word_base_counts = _token_counts(base, [t for t, _ in texts_with_freq])
     rejected: set[str] = set()
     selected: list[_Candidate] = []
     sim: _Simulation | None = None
     for _ in range(refine_rounds):
         selected = [c for c in pool if c.text not in rejected][:num_tokens]
-        sim = _simulate_added_tokens(base, [c.text for c in selected], top_words, word_base_counts)
+        sim = _simulate_added_tokens(
+            base, [c.text for c in selected], texts_with_freq, word_base_counts
+        )
         newly_rejected = {
             c.text
             for c in selected
@@ -574,6 +638,7 @@ def mine_bengali_vocab(
 
     lines = load_corpus_lines(corpus)
     words = count_bengali_words(lines)
+    spaced_words, bare_words = count_word_contexts(lines)
     if not words:
         msg = f"Corpus contains no Bengali words: {corpus}"
         raise ValueError(msg)
@@ -584,6 +649,8 @@ def mine_bengali_vocab(
             base=base,
             family=family,
             words=words,
+            spaced_words=spaced_words,
+            bare_words=bare_words,
             num_tokens=num_tokens,
             max_misaligned_rate=max_misaligned_rate,
             refine_rounds=refine_rounds,
@@ -630,9 +697,11 @@ __all__ = [
     "bytelevel_to_text",
     "check_supported_family",
     "count_bengali_words",
+    "count_word_contexts",
     "default_strategy_for",
     "is_bengali_piece",
     "is_boundary_aligned",
+    "is_space_prefixed_piece",
     "load_corpus_lines",
     "load_mined_vocabulary",
     "mine_bengali_vocab",

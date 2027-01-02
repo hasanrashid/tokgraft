@@ -42,6 +42,8 @@ BPE_MODEL_TYPE = 2  # sentencepiece TrainerSpec.ModelType.BPE
 NORMAL_PIECE_TYPE = 1  # sentencepiece ModelProto.SentencePiece.Type.NORMAL
 USER_DEFINED_PIECE_TYPE = 4  # sentencepiece ModelProto.SentencePiece.Type.USER_DEFINED
 SCORE_STEP = 1e-3
+SP_SPACE = "\u2581"  # SentencePiece word-start marker: " করে" is stored as "▁করে"
+SEGMENT_ANCHOR = "."
 
 
 def locate_sentencepiece_model(tokenizer: Any, base_model_id: str) -> Path:
@@ -149,6 +151,19 @@ def _segment(processor: Any, text: str) -> list[str]:
     return pieces
 
 
+def _segment_after_anchor(processor: Any, text: str, piece: str) -> list[str]:
+    """Base segmentation of a space-prefixed piece (` করে` -> `▁ক` `রে`).
+
+    Some SentencePiece models drop a leading space, so the text is segmented after an
+    anchor (`.` + ` করে`) and the pieces that spell `▁করে` are taken from the end.
+    """
+    segments = _segment(processor, SEGMENT_ANCHOR + text)
+    for start in range(len(segments)):
+        if "".join(segments[start:]) == piece:
+            return segments[start:]
+    return []
+
+
 def merge_sentencepiece(
     *,
     tokenizer: Any,
@@ -178,11 +193,16 @@ def merge_sentencepiece(
     base_processor = spm.SentencePieceProcessor(model_proto=proto.SerializeToString())
     for token in vocab.tokens:
         text = token.text
-        if adder.has(text):
-            result.notes.append(f"already a piece, not added: {text!r}")
+        # A space-prefixed piece (` করে`) is stored the SentencePiece way (`▁করে`).
+        piece = SP_SPACE + text[1:] if text.startswith(" ") else text
+        if adder.has(piece):
+            result.notes.append(f"already a piece, not added: {piece!r}")
             continue
-        segments = [s for s in _segment(base_processor, text) if s != "\u2581"]
-        if "".join(segments) != text:
+        if piece == text:
+            segments = [s for s in _segment(base_processor, text) if s != SP_SPACE]
+        else:
+            segments = _segment_after_anchor(base_processor, text, piece)
+        if "".join(segments) != piece:
             result.notes.append(f"base segmentation does not spell {text!r}; skipped")
             continue
         acc = segments[0]

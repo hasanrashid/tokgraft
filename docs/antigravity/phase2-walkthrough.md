@@ -136,6 +136,41 @@ Examples with the `direct_add` tokenizer (word encoded with a leading space):
 
 ### Findings from this run
 
-1. **The space before each word is now its own token.** Base Qwen glues the space to the next piece (` �`); added tokens are matched without the space, so every Bengali word pays one extra token for it. In the table above, 1 of the 2 to 4 pieces is always the space. Possible fix for a next step: also mine leading-space variants (` করে`) of the most frequent pieces. Not done yet.
+1. **The space before each word was its own token.** Base Qwen glues the space to the next piece (` �`), but the mined pieces had no space, so every Bengali word paid one extra token (` করেছিলেন` -> ` ` + `করে` + `ছিলেন`). Fixed in the next section.
 2. **`continued_bpe` leaves 5.7% Bengali fallback** because its guard adds only characters that are still split and not inside a new token (19 characters here). `direct_add` stays the default.
 3. **Embedding rows:** +2,095 new IDs against room for 271 in Qwen2.5's embedding table, so Phase 3 must resize the embeddings.
+
+## Fix: space-prefixed pieces (approved by Hasan, 2027-01-02)
+
+`direct_add` now also mines pieces that start with a space (` করে`, ` স্বাধীনতা`).
+
+- The miner counts each word twice: after a space, and bare (line start, after `(` or `"`). A space-prefixed candidate's frequency is how often the piece starts a word that follows a space (` করে` counts ` করে`, ` করেন` and ` করেছিলেন`).
+- The simulation encodes both forms (` করে` and `করে`) with their own frequencies, so a bare piece is kept only when it still saves tokens after line starts and punctuation.
+- Byte-Level BPE: the piece is an added token with the space (` করে`). Checked: `আমি করেছিলেন, করে` -> `আমি` ` করে` `ছিলেন` `,` ` করে`, decodes back exactly, and reloads with the same IDs.
+- SentencePiece: ` করে` is stored as the piece `▁করে`. Some SentencePiece models drop a leading space, so the base segmentation and the reachability check use an anchor (`.` + ` করে`).
+- New tests: `test_count_word_contexts`, `test_is_space_prefixed_piece`, `test_direct_add_space_joins_the_word`, `test_sentencepiece_stores_space_pieces_with_marker`.
+
+Checks after the fix: ruff passed, mypy found no issues in 22 files, pytest gave 217 passed and 3 skipped (the skips are the `continued_bpe` cases of tests that only apply to `direct_add`), and `tokgraft profile` exited 0.
+
+Same Sangraha run, scored on `benchmarks/`:
+
+| `direct_add` | Base | 2,000 pieces, no space fix | 2,000 pieces, with fix | 4,000 pieces, with fix |
+|---|---|---|---|---|
+| Fertility (pieces per word) | 7.81 | 3.77 | 3.61 | 2.96 |
+| Bytes per token | 2.55 | 5.29 | 5.53 | 6.74 |
+| Bengali byte fallback | 61.66% | 0% | 0% | 0% |
+| CIR (conjuncts kept whole) | 0% | 76.23% | 68.68% | 72.83% |
+| Safety checks | | all PASS | all PASS | all PASS |
+
+With 2,000 pieces, 1,273 are space-prefixed. Lone space tokens in the benchmarks fell from about one per word to 58 of 1,810 tokens; the rest are spaces before a rare first letter (` স` + `্ব…`), where a space-prefixed letter would cut the conjunct and is rejected.
+
+Examples after the fix (2,000 pieces):
+
+| Word | Before fix | After fix |
+|---|---|---|
+| ` স্বাধীনতা` | ` ` `স্বাধীনতা` | ` স্বাধীনতা` |
+| ` করেছিলেন` | ` ` `করে` `ছিলেন` | ` করে` `ছিলেন` |
+| ` আমাদের` | ` ` `আমা` `দের` | ` আমা` `দের` |
+| ` ক্ষমা` | ` ` `ক্ষম` `া` | ` ক্ষম` `া` |
+
+Trade-off: with a fixed budget of 2,000, the space-prefixed pieces take slots from bare conjunct pieces, so CIR fell from 76% to 69%. A larger budget recovers most of it (4,000 pieces: CIR 73%, fertility 2.96). The budget is a Phase 3 choice, because every new piece needs an embedding row.

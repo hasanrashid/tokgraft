@@ -15,8 +15,10 @@ from tokgraft.miner.engine import (
     bytelevel_to_text,
     count_bengali_words,
     count_conjuncts_and_syllables,
+    count_word_contexts,
     is_bengali_piece,
     is_boundary_aligned,
+    is_space_prefixed_piece,
     load_corpus_lines,
     load_mined_vocabulary,
     mine_bengali_vocab,
@@ -139,11 +141,29 @@ def test_direct_add_byte_level(byte_level_dir: Path, corpus_file: Path) -> None:
     assert vocab.merges == []
     base = _loader(str(byte_level_dir))
     for token in vocab.tokens:
-        assert is_bengali_piece(token.text)
-        assert is_boundary_aligned(token.text)
+        assert is_space_prefixed_piece(token.text) or (
+            is_bengali_piece(token.text) and is_boundary_aligned(token.text)
+        )
         assert len(base.encode(token.text, add_special_tokens=False)) > 1  # not existing
     texts = {t.text for t in vocab.tokens}
     assert "ক্ষ" in texts or any("ক্ষ" in t for t in texts)
+    # Words mostly follow a space, so space-prefixed pieces (` করে`) must be mined too.
+    assert any(t.startswith(" ") for t in texts)
+
+
+def test_count_word_contexts() -> None:
+    spaced, bare = count_word_contexts(["আমি করে, (করে", "করে দেখি"])
+    assert spaced == {"করে": 1, "দেখি": 1}
+    assert bare == {"আমি": 1, "করে": 2}
+
+
+@pytest.mark.parametrize(
+    ("piece", "expected"),
+    [(" করে", True), (" ক্ষমা", True), ("করে", False), (" ্ষ", False), (" ক্", False),
+     ("  করে", False), (" ab", False)],
+)
+def test_is_space_prefixed_piece(piece: str, expected: bool) -> None:
+    assert is_space_prefixed_piece(piece) is expected
 
 
 def test_continued_bpe_merge_order(byte_level_dir: Path, corpus_file: Path) -> None:
