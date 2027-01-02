@@ -1,0 +1,167 @@
+{
+  "environment": {
+    "generated_at": "2027-01-02T05:11:29+00:00",
+    "python": "3.13.18",
+    "packages": {
+      "tokgraft": "0.1.0",
+      "transformers": "5.27.1",
+      "tokenizers": "0.23.3",
+      "huggingface_hub": "2.9.0",
+      "sentencepiece": "0.2.3"
+    }
+  },
+  "benchmark_files": {
+    "formal.txt": "f8b1ceb2f2046be644903cfc3d4b9ed48aadacaca9855249b4bd7ba9e957168d",
+    "literary.txt": "9f4baeedac046899c84f22f7a627136ef13919a7a4a5ae751fbe3ce27ff64a50",
+    "colloquial.txt": "dc4fe5feef3b7c71a14f8e5a8f6eb41ffbe457351673271f31c7537b1f7f7dd8"
+  },
+  "reports": [
+    {
+      "model_id": "Qwen/Qwen2.5-1.5B",
+      "tokenizer_family": "byte_level_bpe",
+      "vocab_size": 151665,
+      "slices": [
+        {
+          "slice_name": "formal",
+          "total_words": 157,
+          "total_tokens": 1374,
+          "total_utf8_bytes": 3514,
+          "fallback_tokens": 928,
+          "fertility": 8.751592356687897,
+          "bytes_per_token": 2.557496360989811,
+          "byte_fallback_rate": 67.54002911208151,
+          "conjunct_count": 91,
+          "intact_conjuncts": 0,
+          "conjunct_integrity_rate": 0.0,
+          "bengali_bytes": 3318,
+          "bengali_tokens": 1347,
+          "bengali_chars": 1106,
+          "bengali_fallback_chars": 687,
+          "bengali_bytes_per_token": 2.4632516703786194,
+          "bengali_byte_fallback_rate": 62.11573236889693
+        },
+        {
+          "slice_name": "literary",
+          "total_words": 179,
+          "total_tokens": 1547,
+          "total_utf8_bytes": 4005,
+          "fallback_tokens": 1072,
+          "fertility": 8.64245810055866,
+          "bytes_per_token": 2.5888817065287655,
+          "byte_fallback_rate": 69.29541047188106,
+          "conjunct_count": 148,
+          "intact_conjuncts": 0,
+          "conjunct_integrity_rate": 0.0,
+          "bengali_bytes": 3786,
+          "bengali_tokens": 1520,
+          "bengali_chars": 1262,
+          "bengali_fallback_chars": 812,
+          "bengali_bytes_per_token": 2.4907894736842104,
+          "bengali_byte_fallback_rate": 64.34231378763867
+        },
+        {
+          "slice_name": "colloquial",
+          "total_words": 166,
+          "total_tokens": 999,
+          "total_utf8_bytes": 2483,
+          "fallback_tokens": 634,
+          "fertility": 6.018072289156627,
+          "bytes_per_token": 2.4854854854854853,
+          "byte_fallback_rate": 63.46346346346346,
+          "conjunct_count": 26,
+          "intact_conjuncts": 0,
+          "conjunct_integrity_rate": 0.0,
+          "bengali_bytes": 2271,
+          "bengali_tokens": 963,
+          "bengali_chars": 757,
+          "bengali_fallback_chars": 428,
+          "bengali_bytes_per_token": 2.358255451713396,
+          "bengali_byte_fallback_rate": 56.53896961690885
+        }
+      ],
+      "overall_fertility": 7.808764940239044,
+      "overall_bpt": 2.551530612244898,
+      "overall_byte_fallback_rate": 67.1938775510204,
+      "overall_cir": 0.0,
+      "overall_bengali_bpt": 2.447780678851175,
+      "overall_bengali_byte_fallback_rate": 61.663999999999994,
+      "revision": "8faed761d45a263340a0528343f099c05c9a4323",
+      "notes": []
+    },
+    {
+      "model_id": "csebuetnlp/banglabert",
+      "tokenizer_family": "wordpiece",
+      "vocab_size": 32000,
+      "slices": [
+        {
+          "slice_name": "formal",
+          "total_words": 157,
+          "total_tokens": 196,
+          "total_utf8_bytes": 3514,
+          "fallback_tokens": 0,
+          "fertility": 1.2484076433121019,
+          "bytes_per_token": 17.928571428571427,
+          "byte_fallback_rate": 0.0,
+          "conjunct_count": 91,
+          "intact_conjuncts": 91,
+          "conjunct_integrity_rate": 100.0,
+          "bengali_bytes": 3318,
+          "bengali_tokens": 181,
+          "bengali_chars": 1106,
+          "bengali_fallback_chars": 0,
+          "bengali_bytes_per_token": 18.331491712707184,
+          "bengali_byte_fallback_rate": 0.0
+        },
+        {
+          "slice_name": "literary",
+          "total_words": 179,
+          "total_tokens": 279,
+          "total_utf8_bytes": 4005,
+          "fallback_tokens": 0,
+          "fertility": 1.558659217877095,
+          "bytes_per_token": 14.35483870967742,
+          "byte_fallback_rate": 0.0,
+          "conjunct_count": 148,
+          "intact_conjuncts": 142,
+          "conjunct_integrity_rate": 95.94594594594594,
+          "bengali_bytes": 3786,
+          "bengali_tokens": 266,
+          "bengali_chars": 1262,
+          "bengali_fallback_chars": 0,
+          "bengali_bytes_per_token": 14.233082706766917,
+          "bengali_byte_fallback_rate": 0.0
+        },
+        {
+          "slice_name": "colloquial",
+          "total_words": 166,
+          "total_tokens": 203,
+          "total_utf8_bytes": 2483,
+          "fallback_tokens": 0,
+          "fertility": 1.2228915662650603,
+          "bytes_per_token": 12.231527093596059,
+          "byte_fallback_rate": 0.0,
+          "conjunct_count": 26,
+          "intact_conjuncts": 26,
+          "conjunct_integrity_rate": 100.0,
+          "bengali_bytes": 2271,
+          "bengali_tokens": 177,
+          "bengali_chars": 757,
+          "bengali_fallback_chars": 0,
+          "bengali_bytes_per_token": 12.830508474576272,
+          "bengali_byte_fallback_rate": 0.0
+        }
+      ],
+      "overall_fertility": 1.350597609561753,
+      "overall_bpt": 14.752212389380531,
+      "overall_byte_fallback_rate": 0.0,
+      "overall_cir": 97.73584905660377,
+      "overall_bengali_bpt": 15.024038461538462,
+      "overall_bengali_byte_fallback_rate": 0.0,
+      "revision": "9ce791f330578f50da6bc52b54205166fb5d1c8c",
+      "notes": [
+        "BanglaBERT measured without its own text cleanup step"
+      ]
+    }
+  ],
+  "skipped_models": {}
+}

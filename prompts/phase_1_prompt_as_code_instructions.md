@@ -154,7 +154,7 @@ Implement a clean, modular profiler with the following exact rules:
        3. That token is not `unk_token_id` and is not a broken UTF-8 byte-fallback token (`\ufffd` / `<0x..>`).
      * `CIR = (intact_conjuncts / conjunct_count) * 100.0` (`100.0` when `conjunct_count == 0`).
 
-> **CLAUDE SUGGESTION S3: add Bengali-only scores** `[ ]` Accept
+> **CLAUDE SUGGESTION S3: add Bengali-only scores** `[x]` Accepted 2027-01-02 (keep the all-text scores too), built
 >
 > - **Problem:** the two rules above count all text. [`project-overview.md` lines 45-46](../project-overview.md#L45-L46) count only Bengali. The code follows this prompt ([engine.py lines 341](../src/tokgraft/profiler/engine.py#L341) and [383](../src/tokgraft/profiler/engine.py#L383)).
 > - **Example:** in `ক্ষ।`, the full stop `।` is not in the Bengali range (it is U+0964). Today its 3 bytes are still counted.
@@ -162,6 +162,11 @@ Implement a clean, modular profiler with the following exact rules:
 >   - `bengali_bytes_per_token` = bytes of Bengali characters / tokens that contain at least one Bengali character.
 >   - `bengali_byte_fallback_rate` = Bengali characters touched by a fallback token / all Bengali characters × 100. Count each character once.
 > - Store the four counts behind them in `SliceMetrics` (`bengali_bytes`, `bengali_tokens`, `bengali_chars`, `bengali_fallback_chars`), so overall scores are pooled from counts. Show both scores in the CLI table.
+> - **Details fixed when built:**
+>   - "Bengali character" = a code point in `U+0980–U+09FF`. `।` (U+0964), ZWJ and ZWNJ are outside it.
+>   - A token "contains" a Bengali character when its offset span `(t_start, t_end)` covers one. Byte tokens of one letter all share that letter's span, so each counts.
+>   - Overall: `overall_bengali_bpt = sum(bengali_bytes) / sum(bengali_tokens)` and `overall_bengali_byte_fallback_rate = sum(bengali_fallback_chars) / sum(bengali_chars) × 100`. A score is `0.0` when its denominator is 0.
+>   - CLI columns: `BN BPT` and `BN FB %`, with a one-line legend under the table. The `Vocab` column was dropped so the table fits 80 columns; `vocab_size` is still in the JSON.
 
 
 > **CLAUDE SUGGESTION S4: count conjuncts that end in `ৎ`** `[x]` Accepted 2027-01-02, built
@@ -192,17 +197,18 @@ Implement the `profile` command on the `tokgraft` `typer` app:
   * `--benchmarks-dir` / `-b`: Path to folder of `.txt` slices (default: `benchmarks`).
   * `--output` / `-o`: Optional path to save the `AuditSummary` as formatted JSON (default: `phase1_audit.json`).
 * **Output:**
-  * Render a clean `rich` table comparing each model's family, vocab size, Overall Fertility, BPT, Byte-Fallback %, and CIR side by side.
+  * Render a clean `rich` table comparing each model's family, Overall Fertility, BPT, Byte-Fallback %, Bengali-only BPT, Bengali-only Byte-Fallback % (S3), and CIR side by side.
   * Print each report's `notes` under the table. For `csebuetnlp/banglabert`: `"BanglaBERT measured without its own text cleanup step"`.
   * Print any skipped models clearly below the table.
   * Save the full per-slice and overall JSON report to `--output`.
 
-> **CLAUDE SUGGESTION S6: keep a full "before" scorecard** `[ ]` Accept
+> **CLAUDE SUGGESTION S6: keep a full "before" scorecard** `[x]` Accepted 2027-01-02, built except the all-families run (finding 4, still open)
 >
 > - **Problem:** [`.gitignore` line 31](../.gitignore#L31) (`*_audit.json`) stops `phase1_audit.json` from being saved in git.
 > - **Change:** add `!phase1_audit.json` on the next line (`!` means "do not ignore this one").
 > - Record in the report: `tokgraft`, `transformers` and `tokenizers` versions, each model's revision (its exact version ID), and a SHA-256 fingerprint of each benchmark file.
 > - Run the baseline once with `HF_TOKEN` on all planned families: `Qwen/Qwen2.5-1.5B`, `Qwen/Qwen3-0.6B`, `meta-llama/Meta-Llama-3-8B`, `google/gemma-2-2b`, `google/gemma-3-1b-it`, `csebuetnlp/banglabert`.
+> - **As built:** `AuditSummary` has `environment` (`generated_at` in UTC, `python`, and versions of `tokgraft`, `transformers`, `tokenizers`, `huggingface_hub`, `sentencepiece`) and `benchmark_files` (file name → SHA-256 of its bytes). Each `ModelAuditReport` has `revision`: the commit folder name under `snapshots/` in the local Hugging Face cache, or `null` for a local folder. The committed baseline covers the two default models only.
 
 
 > **CLAUDE SUGGESTION S7: label the BanglaBERT result** `[x]` Accepted 2027-01-02, built

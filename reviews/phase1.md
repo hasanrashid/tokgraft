@@ -6,6 +6,8 @@ Scope: `project-overview.md`, the Phase 1 prompt, source, tests, benchmarks and 
 
 **Update 2027-01-02:** findings 6, 7 and 8 are fixed. See the [walkthrough](../docs/antigravity/phase1-walkthrough.md).
 
+**Update 2027-01-02:** findings 3 and 5 are fixed. Bengali-only scores were added next to the all-text ones. See the [walkthrough](../docs/antigravity/phase1-bengali-metrics-walkthrough.md).
+
 **Update:** these findings are now in the Phase 1 prompt as suggestions awaiting approval (S1 to S9), with findings 1 and 2 noted for Phase 2 (S10).
 
 ## Fix the design before Phase 2
@@ -29,7 +31,7 @@ This conflicts with the overview's "Zero Train/Serve Drift" plan to register Ben
 
 ## Fix in Phase 1
 
-### 3. Two metrics differ from the overview (High, open)
+### 3. Two metrics differ from the overview (High, fixed)
 The prompt and code disagree with the overview, and the code follows the prompt.
 
 | Metric | Overview | Prompt and code |
@@ -42,7 +44,7 @@ Decide which definition you want, then update the overview or [the prompt](../pr
 ### 4. The baseline covers two of the planned model families (Medium, open)
 The [roadmap](../project-overview.md#L123) lists Qwen-2.5/3, Llama-3, Gemma-2/3 and BanglaBERT. The audit has only Qwen2.5-1.5B and BanglaBERT. Run the others with `HF_TOKEN` set before drawing Phase 2 targets.
 
-### 5. The "before" scorecard is not kept (Medium, open)
+### 5. The "before" scorecard is not kept (Medium, fixed)
 [`.gitignore` line 31](../.gitignore#L31) excludes `*_audit.json`, so `phase1_audit.json` is not committed. The report also records no library versions, model revision or benchmark hash. Commit a baseline copy and add those fields.
 
 ### 6. Other errors are reported as "login required" (Medium, fixed)

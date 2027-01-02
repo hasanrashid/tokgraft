@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import unicodedata
@@ -26,9 +27,11 @@ from tokgraft.cli import app
 from tokgraft.profiler.engine import (
     GATED_AUTH_REASON,
     MODEL_NOT_FOUND_REASON,
+    REPORTED_PACKAGES,
     ModelLoadError,
     TokenizerLike,
     count_intact_conjuncts,
+    default_revision_resolver,
     detect_tokenizer_family,
     find_bengali_conjunct_spans,
     is_byte_fallback_token,
@@ -41,6 +44,7 @@ from tokgraft.profiler.engine import (
 from tokgraft.schemas import (
     AuditSummary,
     ModelAuditReport,
+    RunEnvironment,
     SliceMetrics,
     TokenizerFamily,
 )
@@ -149,6 +153,12 @@ def test_slice_metrics_schema_validation() -> None:
         conjunct_count=4,
         intact_conjuncts=3,
         conjunct_integrity_rate=75.0,
+        bengali_bytes=180,
+        bengali_tokens=20,
+        bengali_chars=60,
+        bengali_fallback_chars=6,
+        bengali_bytes_per_token=9.0,
+        bengali_byte_fallback_rate=10.0,
     )
     assert valid.fertility == 2.5
 
@@ -163,6 +173,14 @@ def test_slice_metrics_schema_validation() -> None:
     # Reject intact_conjuncts > conjunct_count
     with pytest.raises(ValidationError):
         SliceMetrics(**{**valid.model_dump(), "intact_conjuncts": 5})
+
+    # Reject Bengali counts that exceed their totals
+    with pytest.raises(ValidationError):
+        SliceMetrics(**{**valid.model_dump(), "bengali_fallback_chars": 61})
+    with pytest.raises(ValidationError):
+        SliceMetrics(**{**valid.model_dump(), "bengali_tokens": 26})
+    with pytest.raises(ValidationError):
+        SliceMetrics(**{**valid.model_dump(), "bengali_bytes": 201})
 
     # Require 100.0 CIR when conjunct_count == 0
     with pytest.raises(ValidationError):
@@ -189,6 +207,12 @@ def test_model_audit_report_and_summary_schemas() -> None:
         conjunct_count=0,
         intact_conjuncts=0,
         conjunct_integrity_rate=100.0,
+        bengali_bytes=84,
+        bengali_tokens=8,
+        bengali_chars=28,
+        bengali_fallback_chars=0,
+        bengali_bytes_per_token=10.5,
+        bengali_byte_fallback_rate=0.0,
     )
     report = ModelAuditReport(
         model_id="csebuetnlp/banglabert",
@@ -199,14 +223,25 @@ def test_model_audit_report_and_summary_schemas() -> None:
         overall_bpt=11.25,
         overall_byte_fallback_rate=0.0,
         overall_cir=100.0,
+        overall_bengali_bpt=10.5,
+        overall_bengali_byte_fallback_rate=0.0,
+        revision="0123abc",
     )
     summary = AuditSummary(
+        environment=RunEnvironment(
+            generated_at="2027-01-02T00:00:00+00:00",
+            python="3.12.0",
+            packages={"transformers": "5.27.1"},
+        ),
+        benchmark_files={"colloquial.txt": "0" * 64},
         reports=[report],
         skipped_models={"google/gemma-2-2b": GATED_AUTH_REASON},
     )
     round_trip = AuditSummary.model_validate_json(summary.model_dump_json())
     assert round_trip.reports[0].model_id == "csebuetnlp/banglabert"
     assert "google/gemma-2-2b" in round_trip.skipped_models
+    assert round_trip.reports[0].revision == "0123abc"
+    assert round_trip.environment.packages["transformers"] == "5.27.1"
 
 
 # ---------------------------------------------------------------------------
@@ -723,3 +758,158 @@ def test_cli_profile_end_to_end_offline_and_no_torch_imported(
     assert parsed.reports[0].overall_cir == 100.0
     assert "google/gemma-2-2b" in parsed.skipped_models
     assert "torch" not in sys.modules
+
+
+# ---------------------------------------------------------------------------
+# 6. Bengali-only scores and reproducibility fields
+# ---------------------------------------------------------------------------
+
+
+def test_bengali_bpt_ignores_danda_while_total_bpt_counts_it() -> None:
+    # "ক্ষ।" = ক ্ ষ + danda. The danda (U+0964) is outside U+0980..U+09FF.
+    tok = FakeTokenizer(
+        tokens=["ক", "্ষ", "।"],
+        offsets=[(0, 1), (1, 3), (3, 4)],
+        tokenizer_family="byte_level_bpe",
+    )
+    metrics = profile_slice(
+        slice_name="danda", text="ক্ষ।", tokenizer=tok, family="byte_level_bpe"
+    )
+    assert metrics.total_utf8_bytes == 12
+    assert metrics.bytes_per_token == pytest.approx(12 / 3)
+    assert metrics.bengali_bytes == 9
+    assert metrics.bengali_tokens == 2
+    assert metrics.bengali_chars == 3
+    assert metrics.bengali_bytes_per_token == pytest.approx(9 / 2)
+    assert metrics.bengali_fallback_chars == 0
+    assert metrics.bengali_byte_fallback_rate == 0.0
+
+
+def test_bengali_fallback_counts_each_character_once() -> None:
+    # ক split into 3 byte tokens, খ kept whole.
+    tok = FakeTokenizer(
+        tokens=["b1", "b2", "b3", "খ"],
+        offsets=[(0, 1), (0, 1), (0, 1), (1, 2)],
+        decoded_by_id={0: "\ufffd", 1: "\ufffd", 2: "\ufffd", 3: "খ"},
+        tokenizer_family="byte_level_bpe",
+    )
+    metrics = profile_slice(slice_name="split", text="কখ", tokenizer=tok, family="byte_level_bpe")
+    # Token-based rate counts 3 of 4 tokens; character-based rate counts 1 of 2 letters.
+    assert metrics.byte_fallback_rate == pytest.approx(75.0)
+    assert metrics.bengali_fallback_chars == 1
+    assert metrics.bengali_byte_fallback_rate == pytest.approx(50.0)
+    assert metrics.bengali_tokens == 4
+
+
+def test_latin_words_and_ascii_digits_do_not_change_bengali_counts() -> None:
+    text = "AI 2027 ক৩"  # ASCII digits are not Bengali; Bengali digit ৩ (U+09E9) is.
+    tok = FakeTokenizer(
+        tokens=["AI", "2027", "ক", "৩"],
+        offsets=[(0, 2), (3, 7), (8, 9), (9, 10)],
+        tokenizer_family="byte_level_bpe",
+    )
+    metrics = profile_slice(slice_name="mixed", text=text, tokenizer=tok, family="byte_level_bpe")
+    assert metrics.bengali_chars == 2
+    assert metrics.bengali_bytes == 6
+    assert metrics.bengali_tokens == 2
+    assert metrics.bengali_bytes_per_token == pytest.approx(3.0)
+
+
+def test_bengali_scores_with_a_real_byte_level_tokenizer() -> None:
+    """A real `tokenizers` byte-level BPE with no merges splits every Bengali letter into bytes."""
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    alphabet = sorted(pre_tokenizers.ByteLevel.alphabet())
+    backend = Tokenizer(models.BPE(vocab={c: i for i, c in enumerate(alphabet)}, merges=[]))
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    real_tok: Any = PreTrainedTokenizerFast(tokenizer_object=backend)  # type: ignore[no-untyped-call]
+
+    family = detect_tokenizer_family(real_tok)
+    assert family == "byte_level_bpe"
+    metrics = profile_slice(slice_name="real", text="কA ক", tokenizer=real_tok, family=family)
+    # 2 Bengali letters x 3 bytes, each byte its own fallback token; "A" and " " are not Bengali.
+    assert metrics.total_tokens == 8
+    assert metrics.bengali_tokens == 6
+    assert metrics.bengali_bytes == 6
+    assert metrics.bengali_bytes_per_token == pytest.approx(1.0)
+    assert metrics.fallback_tokens == 6
+    assert metrics.bengali_fallback_chars == 2
+    assert metrics.bengali_byte_fallback_rate == pytest.approx(100.0)
+
+
+def test_overall_bengali_scores_are_pooled_from_counts() -> None:
+    class PerSliceTokenizer(FakeTokenizer):
+        def __call__(
+            self,
+            text: str,
+            *,
+            add_special_tokens: bool = False,
+            return_offsets_mapping: bool = True,
+        ) -> Mapping[str, Any]:
+            if text == "ক":  # 1 letter, fully byte-split
+                return {"input_ids": [0, 0, 0], "offset_mapping": [(0, 1)] * 3}
+            # 3 letters, one token each, no fallback
+            return {"input_ids": [1, 2, 3], "offset_mapping": [(0, 1), (1, 2), (2, 3)]}
+
+    tok = PerSliceTokenizer(
+        tokens=["b", "খ", "গ", "ঘ"],
+        offsets=[],
+        decoded_by_id={0: "\ufffd", 1: "খ", 2: "গ", 3: "ঘ"},
+        tokenizer_family="byte_level_bpe",
+    )
+    report = profile_model(
+        model_id="test/pooled", tokenizer=tok, slices=[("a", "ক"), ("b", "খগঘ")]
+    )
+    # Pooled: 1 fallback char / 4 chars = 25% (the average of 100% and 0% would be 50%).
+    assert report.overall_bengali_byte_fallback_rate == pytest.approx(25.0)
+    # Pooled: 12 bytes / 6 tokens = 2.0 (the average of 1.0 and 3.0 would also be 2.0,
+    # so check the counts directly too).
+    assert report.overall_bengali_bpt == pytest.approx(12 / 6)
+    assert sum(s.bengali_tokens for s in report.slices) == 6
+
+
+def test_report_records_environment_file_hashes_and_revision(tmp_path: Path) -> None:
+    raw = "বাংলা ভাষা।\n".encode()
+    (tmp_path / "formal.txt").write_bytes(raw)
+    tok = FakeTokenizer(
+        tokens=["বাংলা", "ভাষা", "।"],
+        offsets=[(0, 5), (6, 10), (10, 11)],
+        tokenizer_family="wordpiece",
+    )
+    summary = run_audit(
+        models=["org/model"],
+        benchmarks_dir=tmp_path,
+        tokenizer_loader=lambda _: tok,
+        revision_resolver=lambda model_id: f"rev-of-{model_id}",
+    )
+    assert summary.benchmark_files == {"formal.txt": hashlib.sha256(raw).hexdigest()}
+    assert summary.reports[0].revision == "rev-of-org/model"
+    assert set(summary.environment.packages) == set(REPORTED_PACKAGES)
+    assert summary.environment.packages["tokenizers"] != "not installed"
+    assert summary.environment.python.count(".") == 2
+
+
+def test_default_revision_resolver_reads_snapshot_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tokgraft.profiler.engine as engine
+
+    cached = tmp_path / "models--org--m" / "snapshots" / "deadbeef" / "tokenizer_config.json"
+    monkeypatch.setattr(engine, "try_to_load_from_cache", lambda *_a, **_k: str(cached))
+    assert default_revision_resolver("org/m") == "deadbeef"
+
+    # Local folder: no Hub revision, and the cache is not consulted.
+    assert default_revision_resolver(str(tmp_path)) is None
+
+    # Nothing cached
+    monkeypatch.setattr(engine, "try_to_load_from_cache", lambda *_a, **_k: None)
+    assert default_revision_resolver("org/m") is None
+
+
+def test_gitignore_keeps_the_baseline_audit(project_root: Path) -> None:
+    lines = [ln.strip() for ln in (project_root / ".gitignore").read_text().splitlines()]
+    assert "*_audit.json" in lines
+    assert "!phase1_audit.json" in lines
+    assert lines.index("!phase1_audit.json") > lines.index("*_audit.json")

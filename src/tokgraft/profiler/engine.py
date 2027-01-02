@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import platform
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import datetime, timezone
+from importlib import metadata
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from huggingface_hub import errors as hf_errors
+from huggingface_hub import try_to_load_from_cache
 from huggingface_hub.errors import (
     GatedRepoError,
     HfHubHTTPError,
@@ -20,12 +25,24 @@ from transformers import AutoTokenizer
 from tokgraft.schemas import (
     AuditSummary,
     ModelAuditReport,
+    RunEnvironment,
     SliceMetrics,
     TokenizerFamily,
 )
 
 # Full Bengali Unicode block (U+0980..U+09FF)
 BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF]")
+BENGALI_BLOCK_START = 0x0980
+BENGALI_BLOCK_END = 0x09FF
+
+# Packages whose versions are saved with every report
+REPORTED_PACKAGES: tuple[str, ...] = (
+    "tokgraft",
+    "transformers",
+    "tokenizers",
+    "huggingface_hub",
+    "sentencepiece",
+)
 
 # Bengali consonants (ক..হ, precomposed ড়/ঢ়/য়, Assamese ৰ/ৱ) + optional NFC Nukta (়, U+09BC)
 BENGALI_CONSONANT_PATTERN = r"[\u0995-\u09B9\u09DC-\u09DF\u09F0\u09F1]\u09BC?"
@@ -103,12 +120,50 @@ class TokenizerLike(Protocol):
 
 
 TokenizerLoader = Callable[[str], TokenizerLike]
+RevisionResolver = Callable[[str], "str | None"]
 
 
 def default_tokenizer_loader(model_id: str) -> TokenizerLike:
     """Load only lightweight Hugging Face fast tokenizer files (never model weights)."""
     tokenizer: Any = AutoTokenizer.from_pretrained(model_id, use_fast=True)
     return tokenizer  # type: ignore[no-any-return]
+
+
+def default_revision_resolver(model_id: str) -> str | None:
+    """Return the Hugging Face commit the cached tokenizer files came from, without network.
+
+    Downloaded files live in `.../snapshots/<commit>/`, so the commit is the folder name.
+    Returns None for a local folder or when nothing is cached.
+    """
+    if Path(model_id).is_dir():
+        return None
+    for filename in ("tokenizer_config.json", "tokenizer.json"):
+        cached = try_to_load_from_cache(model_id, filename)
+        if isinstance(cached, str):
+            snapshot = Path(cached).parent
+            if snapshot.parent.name == "snapshots":
+                return snapshot.name
+    return None
+
+
+def is_bengali_char(char: str) -> bool:
+    """Return True if a single character is in the Bengali block (U+0980..U+09FF)."""
+    return BENGALI_BLOCK_START <= ord(char) <= BENGALI_BLOCK_END
+
+
+def collect_run_environment() -> RunEnvironment:
+    """Record the time, Python version and key package versions for this run."""
+    packages: dict[str, str] = {}
+    for name in REPORTED_PACKAGES:
+        try:
+            packages[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            packages[name] = "not installed"
+    return RunEnvironment(
+        generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        python=platform.python_version(),
+        packages=packages,
+    )
 
 
 def validate_bengali_text(text: str, *, source_name: str = "<input>") -> None:
@@ -126,6 +181,17 @@ def validate_bengali_text(text: str, *, source_name: str = "<input>") -> None:
 
 def load_benchmark_slices(benchmarks_dir: Path) -> list[tuple[str, str]]:
     """Load and validate UTF-8 .txt benchmark slices in deterministic canonical order."""
+    slices, _ = load_benchmark_files(benchmarks_dir)
+    return slices
+
+
+def load_benchmark_files(
+    benchmarks_dir: Path,
+) -> tuple[list[tuple[str, str]], dict[str, str]]:
+    """Load benchmark slices and the SHA-256 of each file's exact bytes.
+
+    Both come from one read of each file, so the fingerprints match the text scored.
+    """
     if not benchmarks_dir.exists() or not benchmarks_dir.is_dir():
         msg = f"Benchmarks directory does not exist: {benchmarks_dir}"
         raise ValueError(msg)
@@ -142,11 +208,14 @@ def load_benchmark_slices(benchmarks_dir: Path) -> list[tuple[str, str]]:
     )
 
     slices: list[tuple[str, str]] = []
+    hashes: dict[str, str] = {}
     for file_path in ordered_files:
-        content = file_path.read_text(encoding="utf-8")
+        raw = file_path.read_bytes()
+        content = raw.decode("utf-8")
         validate_bengali_text(content, source_name=file_path.name)
         slices.append((file_path.stem, content))
-    return slices
+        hashes[file_path.name] = hashlib.sha256(raw).hexdigest()
+    return slices, hashes
 
 
 def detect_tokenizer_family(tokenizer: Any) -> TokenizerFamily:
@@ -325,6 +394,61 @@ def count_intact_conjuncts(
     return intact
 
 
+class BengaliCounts(NamedTuple):
+    """Counts behind the Bengali-only scores for one text."""
+
+    bytes: int
+    tokens: int
+    chars: int
+    fallback_chars: int
+
+
+def _safe_ratio(numerator: int, denominator: int) -> float:
+    """Divide, returning 0.0 when there is nothing to divide by."""
+    return numerator / denominator if denominator else 0.0
+
+
+def count_bengali_metrics(
+    *,
+    text: str,
+    offsets: Sequence[tuple[int, int]],
+    fallback_flags: Sequence[bool],
+) -> BengaliCounts:
+    """Count Bengali bytes, tokens touching Bengali, Bengali chars and fallback Bengali chars.
+
+    - A token counts as Bengali if its character span contains at least one Bengali char.
+    - A Bengali char counts as fallback if any fallback token's span covers it. Each char is
+      counted once, so a letter split into 3 byte tokens adds 1, not 3.
+    """
+    bengali_positions = [i for i, ch in enumerate(text) if is_bengali_char(ch)]
+    is_bengali = [False] * len(text)
+    for i in bengali_positions:
+        is_bengali[i] = True
+
+    # prefix[i] = number of Bengali chars in text[:i]
+    prefix = [0] * (len(text) + 1)
+    for i, flag in enumerate(is_bengali):
+        prefix[i + 1] = prefix[i] + (1 if flag else 0)
+
+    bengali_tokens = 0
+    fallback_positions: set[int] = set()
+    for (start, end), is_fb in zip(offsets, fallback_flags, strict=True):
+        start = max(0, min(start, len(text)))
+        end = max(start, min(end, len(text)))
+        if prefix[end] - prefix[start] == 0:
+            continue
+        bengali_tokens += 1
+        if is_fb:
+            fallback_positions.update(i for i in range(start, end) if is_bengali[i])
+
+    return BengaliCounts(
+        bytes=sum(len(text[i].encode("utf-8")) for i in bengali_positions),
+        tokens=bengali_tokens,
+        chars=len(bengali_positions),
+        fallback_chars=len(fallback_positions),
+    )
+
+
 def profile_slice(
     *,
     slice_name: str,
@@ -382,6 +506,8 @@ def profile_slice(
     bytes_per_token = total_utf8_bytes / total_tokens
     byte_fallback_rate = (fallback_tokens / total_tokens) * 100.0
 
+    bengali = count_bengali_metrics(text=text, offsets=offsets, fallback_flags=fallback_flags)
+
     conjunct_spans = find_bengali_conjunct_spans(text)
     conjunct_count = len(conjunct_spans)
     intact_conjuncts = count_intact_conjuncts(
@@ -407,6 +533,12 @@ def profile_slice(
         conjunct_count=conjunct_count,
         intact_conjuncts=intact_conjuncts,
         conjunct_integrity_rate=conjunct_integrity_rate,
+        bengali_bytes=bengali.bytes,
+        bengali_tokens=bengali.tokens,
+        bengali_chars=bengali.chars,
+        bengali_fallback_chars=bengali.fallback_chars,
+        bengali_bytes_per_token=_safe_ratio(bengali.bytes, bengali.tokens),
+        bengali_byte_fallback_rate=_safe_ratio(bengali.fallback_chars, bengali.chars) * 100.0,
     )
 
 
@@ -429,6 +561,7 @@ def profile_model(
     model_id: str,
     tokenizer: TokenizerLike,
     slices: Sequence[tuple[str, str]],
+    revision: str | None = None,
 ) -> ModelAuditReport:
     """Profile a loaded tokenizer across all benchmark slices and pool overall scores."""
     if not slices:
@@ -463,6 +596,17 @@ def profile_model(
     overall_cir = (
         100.0 if pooled_conjuncts == 0 else (pooled_intact / pooled_conjuncts) * 100.0
     )
+    overall_bengali_bpt = _safe_ratio(
+        sum(s.bengali_bytes for s in slice_reports),
+        sum(s.bengali_tokens for s in slice_reports),
+    )
+    overall_bengali_fallback_rate = (
+        _safe_ratio(
+            sum(s.bengali_fallback_chars for s in slice_reports),
+            sum(s.bengali_chars for s in slice_reports),
+        )
+        * 100.0
+    )
 
     return ModelAuditReport(
         model_id=model_id,
@@ -473,6 +617,9 @@ def profile_model(
         overall_bpt=overall_bpt,
         overall_byte_fallback_rate=overall_byte_fallback_rate,
         overall_cir=overall_cir,
+        overall_bengali_bpt=overall_bengali_bpt,
+        overall_bengali_byte_fallback_rate=overall_bengali_fallback_rate,
+        revision=revision,
         notes=list(MODEL_NOTES.get(model_id, ())),
     )
 
@@ -527,13 +674,15 @@ def run_audit(
     models: Sequence[str],
     benchmarks_dir: Path,
     tokenizer_loader: TokenizerLoader = default_tokenizer_loader,
+    revision_resolver: RevisionResolver = default_revision_resolver,
 ) -> AuditSummary:
     """Run the Phase 1 Bengali tokenization audit across multiple models and slices."""
     if not models:
         msg = "At least one model ID must be provided."
         raise ValueError(msg)
 
-    slices = load_benchmark_slices(benchmarks_dir)
+    environment = collect_run_environment()
+    slices, benchmark_files = load_benchmark_files(benchmarks_dir)
     reports: list[ModelAuditReport] = []
     skipped_models: dict[str, str] = {}
 
@@ -551,14 +700,21 @@ def run_audit(
             model_id=model_id,
             tokenizer=tokenizer,
             slices=slices,
+            revision=revision_resolver(model_id),
         )
         reports.append(report)
 
-    return AuditSummary(reports=reports, skipped_models=skipped_models)
+    return AuditSummary(
+        environment=environment,
+        benchmark_files=benchmark_files,
+        reports=reports,
+        skipped_models=skipped_models,
+    )
 
 
 __all__ = [
     "BENGALI_CHAR_RE",
+    "BengaliCounts",
     "BENGALI_CONJUNCT_RE",
     "CANONICAL_SLICE_ORDER",
     "DEFAULT_MODELS",
@@ -566,14 +722,21 @@ __all__ = [
     "MODEL_NOTES",
     "MODEL_NOT_FOUND_REASON",
     "ModelLoadError",
+    "REPORTED_PACKAGES",
+    "RevisionResolver",
     "SENTENCEPIECE_HEX_BYTE_RE",
     "TokenizerLike",
     "TokenizerLoader",
+    "collect_run_environment",
+    "count_bengali_metrics",
     "count_intact_conjuncts",
+    "default_revision_resolver",
     "default_tokenizer_loader",
     "detect_tokenizer_family",
     "find_bengali_conjunct_spans",
+    "is_bengali_char",
     "is_byte_fallback_token",
+    "load_benchmark_files",
     "load_benchmark_slices",
     "profile_model",
     "profile_slice",
