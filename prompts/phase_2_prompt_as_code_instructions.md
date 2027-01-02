@@ -1,4 +1,3 @@
-arkdown
 ### Coding Instructions: tokgraft — Phase 2 (Bengali Normalizer, Subword Miner & Safe Vocabulary Merger)
 
 #### 1. Role & Objective
@@ -87,7 +86,7 @@ Add strict Pydantic v2 models inheriting from `TokgraftBaseModel`:
 
 ##### B. Bengali Normalizer (`src/tokgraft/normalizer/bengali.py`)
 Implement `normalize_bengali(text: str) -> str` and `build_hf_normalizer() -> tokenizers.normalizers.Normalizer`:
-1. **NFC Normalization:** Apply `unicodedata.normalize("NFC", text)`. This joins split two-part vowel signs (`ে + া` -> `ো`, `ে + ৗ` -> `ৌ`). **Approved change (2027-01-02, plan B1):** NFC does *not* join nukta letters; `য়` (U+09DF), `ড়` (U+09DC) and `ঢ়` (U+09DD) are Unicode composition exclusions, so NFC always stores them as two characters (`য়` -> `য + ়`). The two-character form is the canonical form everywhere (normalizer, mined tokens, tests). Example: `বড়` typed with U+09DC and `বড়` typed as `ড + ়` both normalize to `ব ড ়`.
+1. **NFC Normalization:** Apply `unicodedata.normalize("NFC", text)`. This joins split two-part vowel signs (`ে + া` -> `ো`, `ে + ৗ` -> `ৌ`). **Approved change (2027-01-02, [review](../reviews/phase2-prompt.md) B1):** NFC does *not* join nukta letters; `য়` (U+09DF), `ড়` (U+09DC) and `ঢ়` (U+09DD) are Unicode composition exclusions, so NFC always stores them as two characters (`য়` -> `য + ়`). The two-character form is the canonical form everywhere (normalizer, mined tokens, tests). Example: `বড়` typed with U+09DC and `বড়` typed as `ড + ়` both normalize to `ব ড ়`.
 2. **ZWJ / ZWNJ & Hasanta Canonicalization:**
    * Convert `ত্‍` (`\u09A4\u09CD\u200D`) to Khanda Ta `ৎ` (`\u09CE`).
    * Strip stray ZWJ (`\u200D`) / ZWNJ (`\u200C`) characters around Hasanta (`\u09CD`) **except** valid Bengali `র‍্য` (`\u09B0\u200D\u09CD\u09AF`) where ZWJ is linguistically required.
@@ -97,7 +96,7 @@ Implement `normalize_bengali(text: str) -> str` and `build_hf_normalizer() -> to
 4. **Inference-Side Injection:**
    * `build_hf_normalizer()` must return a `tokenizers.normalizers.Sequence` combining `NFC()` and equivalent `Replace(Regex(...), ...)` steps so that when injected into `tokenizer.json`, inference-time normalization produces identical output to `normalize_bengali()`.
    * Write a test proving `normalize_bengali(s)` matches `build_hf_normalizer().normalize_str(s)` across a suite of tricky Bengali edge cases.
-   * **Approved change (2027-01-02, plan B5):** the `tokenizers` `Replace` step does not substitute capture groups (`$1`, `$2` come out as literal text), so the visual-order fix can only be exported as one literal rule per pair. `build_hf_normalizer()` includes generated literal rules for **single consonants** only (`িক` -> `কি`, about 3 × 40 rules). Clusters (`েক্ষত` -> `ক্ষেত`) are fixed by `normalize_bengali()` at mining time only; the parity test covers single-consonant cases and lists cluster cases as known drift.
+   * **Approved change (2027-01-02, review B5):** the `tokenizers` `Replace` step does not substitute capture groups (`$1`, `$2` come out as literal text), so the visual-order fix can only be exported as one literal rule per pair. `build_hf_normalizer()` includes generated literal rules for **single consonants** only (`িক` -> `কি`, about 3 × 40 rules). Clusters (`েক্ষত` -> `ক্ষেত`) are fixed by `normalize_bengali()` at mining time only; the parity test covers single-consonant cases and lists cluster cases as known drift.
 
 ##### C. Subword Miner (`src/tokgraft/miner/engine.py`)
 Implement `mine_bengali_vocab(...) -> MinedVocabulary`:
@@ -108,7 +107,7 @@ Implement `mine_bengali_vocab(...) -> MinedVocabulary`:
    * Load the base tokenizer (`AutoTokenizer.from_pretrained(base_model_id, use_fast=True)`), detect its `tokenizer_family` using Phase 1's detector, and reject `"wordpiece"` with a clear `ValueError` ("WordPiece models like BanglaBERT are baseline-only and do not support BPE/SentencePiece surgery").
    * Extract all existing vocab strings and special tokens to guarantee zero collisions.
 3. **Two Mining Strategies:**
-   * **Approved change (2027-01-02, plan B2/B3):** Qwen's and Llama-3's pre-tokenizer cuts at the hasanta before merges run (`ক্ষমা` -> `ক` | `্ষম` | `া`), so `continued_bpe` merges can never produce a conjunct such as `ক্ষ`. For Byte-Level BPE, **`direct_add` is the default** and its tokens are stored as **added tokens** (raw Unicode, `special=False`, `normalized=True`), not in `model.vocab`, because a `model.vocab` entry without a merge chain is never produced. `continued_bpe` stays available for comparison. The `mine` CLI default strategy is chosen by tokenizer family (Byte-Level: `direct_add`).
+   * **Approved change (2027-01-02, review B2/B3):** Qwen's and Llama-3's pre-tokenizer cuts at the hasanta before merges run (`ক্ষমা` -> `ক` | `্ষম` | `া`), so `continued_bpe` merges can never produce a conjunct such as `ক্ষ`. For Byte-Level BPE, **`direct_add` is the default** and its tokens are stored as **added tokens** (raw Unicode, `special=False`, `normalized=True`), not in `model.vocab`, because a `model.vocab` entry without a merge chain is never produced. `continued_bpe` stays available for comparison. The `mine` CLI default strategy is chosen by tokenizer family (Byte-Level: `direct_add`).
    * Real mining runs must not use `benchmarks/` (see `reviews/phase1.md`); the Definition of Done run on `benchmarks/` is a pipeline smoke test only, and its fertility drop says nothing about real text. The real corpus is the Bengali part of AI4Bharat Sangraha (CC BY 4.0), kept locally and not committed.
    * **`continued_bpe` (Recommended for Byte-Level BPE):**
      * Train a fresh Byte-Level BPE tokenizer (`tokenizers.models.BPE` + `ByteLevel` pre-tokenizer) on the normalized Bengali corpus to collect candidate Bengali subwords and their ordered dependency chain of `(left, right)` merge pairs.
@@ -126,7 +125,7 @@ Implement a unified entry function `merge_vocabulary(...) -> MergeReport` that d
    * Convert each new Bengali UTF-8 token and merge pair through the exact GPT-2 / HF `ByteLevel` byte-to-unicode table (never inject raw unshifted UTF-8 into a Byte-Level BPE vocab).
    * Append new tokens to `model.vocab` starting at `max_existing_id + 1` — **never overwrite or shift any existing token ID or any `added_tokens` entry**.
    * For `continued_bpe`: append valid new `(left, right)` pairs to `model.merges` only when both `left`, `right`, and `left + right` exist in the final vocab, preserving merge order.
-   * For `direct_add`: register new tokens cleanly without breaking existing `added_tokens` special flags. **Approved change (plan B3):** write them as `added_tokens` entries (raw Unicode), and set `"tokenizer_class": "PreTrainedTokenizerFast"` in `tokenizer_config.json` so `AutoTokenizer` keeps the injected normalizer (measured: `Qwen2Tokenizer` silently drops it otherwise).
+   * For `direct_add`: register new tokens cleanly without breaking existing `added_tokens` special flags. **Approved change (review B3, B4):** write them as `added_tokens` entries (raw Unicode), and set `"tokenizer_class": "PreTrainedTokenizerFast"` in `tokenizer_config.json` so `AutoTokenizer` keeps the injected normalizer (measured: `Qwen2Tokenizer` silently drops it otherwise).
    * Inject `build_hf_normalizer()` at the front of the tokenizer's `normalizer` (wrapping any existing normalizer inside a `Sequence` so base behavior on English/code is preserved).
    * Save the updated `tokenizer.json`, `tokenizer_config.json`, and `special_tokens_map.json` to `output_dir`, then reload via `AutoTokenizer.from_pretrained(output_dir, use_fast=True)` to verify clean loading.
 
@@ -141,7 +140,7 @@ Implement a unified entry function `merge_vocabulary(...) -> MergeReport` that d
    * **Special Token IDs:** Verify every special token string and every `added_tokens_decoder` entry maps to the exact same ID before and after surgery.
    * **Chat Template:** If the base tokenizer has a `chat_template`, render a standard 2-turn test conversation (`[{"role": "user", "content": "বাংলা পরীক্ষা"}, {"role": "assistant", "content": "ঠিক আছে।"}]`) and assert all role/control delimiters match the base template without error.
    * **Round-Trip Fidelity:** On normalized Bengali test sentences, assert `merged.decode(merged.encode(s, add_special_tokens=False), skip_special_tokens=False) == s` (allowing SentencePiece's standard leading-space rule).
-   * **Unreachable-Token Audit:** Encode every newly added token's normalized text with the reloaded merged tokenizer; record any added token whose newly assigned ID does **not** appear in its own encoding as unreachable (target: 0 unreachable tokens for `continued_bpe`).
+   * **Unreachable-Token Audit:** Encode every newly added token's normalized text with the reloaded merged tokenizer; record any added token whose newly assigned ID does **not** appear in its own encoding as unreachable (target: 0 unreachable tokens for both strategies). **Approved change (review M3):** a token is reachable only if encoding its text alone gives exactly `[its_id]` (SentencePiece may add one leading `▁` piece). "Its ID appears somewhere" is too loose: `[id_of_space, id]` would pass.
    * **Before vs. After Scorecard:** If `--verify-benchmarks` is provided, run Phase 1's profiler on the base tokenizer and the merged tokenizer over the normalized benchmark slices and attach `before_audit` and `after_audit` to `MergeReport`.
 
 ##### E. CLI (`src/tokgraft/cli.py`)
@@ -150,7 +149,7 @@ Replace the Phase 2 stubs with full Typer + Rich commands:
   * `--base-model / -m`: Hugging Face model ID or local tokenizer path (default: `Qwen/Qwen2.5-1.5B`).
   * `--corpus / -c`: Path to Bengali `.txt` file or directory of `.txt` files (required).
   * `--num-tokens / -n`: Number of Bengali tokens to mine (default: `2000`).
-  * `--strategy / -s`: `continued_bpe` or `direct_add` (default: `continued_bpe`).
+  * `--strategy / -s`: `continued_bpe` or `direct_add` (default: `direct_add`, see section 7).
   * `--output / -o`: Output JSON path for `MinedVocabulary` (default: `mined_bn.json`).
 * **`tokgraft merge`:**
   * `--base-model / -m`: Base Hugging Face model ID or local tokenizer path (required).
@@ -164,7 +163,7 @@ Replace the Phase 2 stubs with full Typer + Rich commands:
 #### 5. Testing & Verification (Offline CI)
 Write fast, completely offline pytest suites using synthetic local tokenizers (tiny `tokenizers.Tokenizer` Byte-Level BPE fixtures and a tiny `sentencepiece` `ModelProto` fixture):
 1. `tests/test_normalizer.py`:
-   * Verify two-part vowel consolidation (`ো`, `ৌ`) and that both typings of nukta letters (`য়` U+09DF and `য + ়`) normalize to the same two-character NFC form (plan B1).
+   * Verify two-part vowel consolidation (`ো`, `ৌ`) and that both typings of nukta letters (`য়` U+09DF and `য + ়`) normalize to the same two-character NFC form (review B1).
    * Verify `ত্‍` -> `ৎ`, duplicate hasanta cleanup, preservation of `র‍্য`, and visual-order matra fixes (`িক` -> `কি`, `েক` -> `কে`).
    * Verify parity between `normalize_bengali()` and `build_hf_normalizer().normalize_str()`.
 2. `tests/test_miner.py`:
@@ -189,3 +188,42 @@ Execute all commands inside `.venv` and confirm everything passes with zero erro
    * `safety.passed == true` (special tokens intact, chat template intact, round-trip passed, 0 unreachable tokens),
    * `after_audit.overall_fertility` is substantially lower than `before_audit.overall_fertility`, and
    * `after_audit.overall_byte_fallback_rate` drops to `0.0%` on the normalized Bengali benchmarks.
+
+---
+
+#### 7. Decisions & Measured Constraints (approved by Hasan, 2027-01-02)
+These override anything above that disagrees. Reasons and examples: [`reviews/phase2-prompt.md`](../reviews/phase2-prompt.md). Prototype evidence: [`docs/antigravity/phase2-conjunct-findings.md`](../docs/antigravity/phase2-conjunct-findings.md).
+
+**Base branch (Claude's choice, not yet confirmed by Hasan).** Build Phase 2 on PR 2's branch `phase1-bengali-metrics`, which has the Bengali-only scores (`overall_bengali_bpt`, `overall_bengali_byte_fallback_rate`) that the before/after report uses.
+
+**A. Normalizer**
+1. Canonical nukta form is NFC's two-character form (`য়` -> `য` + `়`). Every mined token uses it. Example: `বড়` typed with U+09DC and typed as `ড` + `়` both become `ব` `ড` `়`.
+2. Step order: NFC, `ত্‍` -> `ৎ`, joiner rules, duplicate-hasanta collapse, visual-order fix, then **NFC again** so a moved `ে` joins a following `া` (`েকা` -> `কো`, not `কে` + `া`).
+3. The visual-order fix must not fire on a cluster that ends in a dangling hasanta (`েক্` stays as it is), so both normalizers agree.
+4. Exported HF normalizer: single-consonant visual-order rules only (about 3 × 40 literal `Replace` rules, including consonant + nukta such as `েড়` -> `ড়ে`). Use literal characters in the regex patterns, not `\u` escapes, so Python `re` and the `tokenizers` regex engine read them the same way. Lookbehind works in both (checked).
+5. Known risk, not changed: the rule that removes a ZWNJ next to a hasanta also removes an intentionally visible hasanta (`ক্‌ষ`, shown as `ক্` + `ষ`, becomes the ligature `ক্ষ`). Rare; keep it, but list it in the walkthrough.
+
+**B. Miner**
+1. Default strategy is `direct_add` for both families. `continued_bpe` stays as a comparison.
+2. Mining corpus: Bengali part of AI4Bharat Sangraha (CC BY 4.0, not gated): `verified/ben/data-*.parquet` at huggingface.co/datasets/ai4bharat/sangraha, 77 files of about 390 MB each. Take about 50 MB of text from one file into a local `.txt` that is git-ignored. **Downloading needs Hasan's OK first** (file name and size). `benchmarks/` is for the smoke test only.
+3. `direct_add` candidate pool must include **bare conjunct clusters** (`ক্ষ`, `ক্ষ্য`, `ষ্ট্র`) and syllables (cluster + vowel sign, e.g. `ক্ষে`), not only what a character BPE learns. Measured in a draft: a character BPE trained on the benchmarks produced mostly whole words and syllables (`প্রযুক্তি`, `হয়েছে`, `বে`) and no bare `ক্ষ`, so `ক্ষমা` stayed at 5 pieces after the merge.
+4. A piece may not start with a mark, hasanta, nukta or joiner, or end with a hasanta or joiner. Example: reject `্ষম` and `ক্`.
+5. Added tokens are matched leftmost-first on the raw text, so a piece can still cut a conjunct in context. Example: an added `লক` matches the start of `লক্ষ্য` and leaves `্ষ্য` behind. So after ranking, encode the corpus words with the base tokenizer plus the candidates and drop any candidate that (a) saves no tokens overall, or (b) has more than 5% of its matches starting right after a hasanta/ZWJ or ending right before a mark. Refill from the pool and repeat (about 3 rounds). Encode words with a leading space (`" " + word`), as they appear in running text.
+6. Rank by estimated tokens saved: `frequency × (base_token_count − 1)`, then by the measured saving from step 5. Store that saving in `MinedToken.score` for `direct_add` and the merge rank for `continued_bpe`.
+7. `continued_bpe` on Byte-Level BPE: train with the **base tokenizer's own normalizer and pre-tokenizer** and `ByteLevel.alphabet()` as the initial alphabet, then keep merges in order only when both parts already exist (base vocab or kept earlier). Measured in a draft on Qwen2.5 with the benchmarks: pieces such as `্ষ`, `্য`, `ার`, ` ব`; `ক্ষমা` went from 5 pieces to 4 (`ক` `্ষ` `ম` `া`), and the conjunct stays cut.
+
+**C. Byte-Level merger (Qwen, Llama-3)**
+1. `direct_add` pieces go into `added_tokens` (raw Unicode, `special=False`, `normalized=True`), not `model.vocab`: a `model.vocab` entry with no merge chain is never produced.
+2. Set `"tokenizer_class": "PreTrainedTokenizerFast"` in the saved `tokenizer_config.json`. Without it `AutoTokenizer` loads `Qwen2Tokenizer`, which silently rebuilds the normalizer and drops the Bengali rules. Measured in a draft: with the change, `AutoTokenizer` loads the output as `TokenizersBackend`, the ZWNJ rule works after reload, and `chat_template` is unchanged.
+3. New `model.vocab` IDs (continued_bpe) start after the largest ID in **both** `model.vocab` and `added_tokens` (Qwen2.5: added tokens already use 151643–151664, so new IDs start at 151665).
+4. Zero Bengali byte fallback: also add, as added tokens, each assigned Bengali character (U+0980–U+09FF) that the tokenizer still splits into more than one token after the other edits. Only those: adding a character that is already one token would cut existing multi-character tokens around it. Measured in a draft on Qwen2.5: 53 such characters after `direct_add`, 42 after `continued_bpe`. Count them separately from `--num-tokens` and list them in the report.
+5. Reload checks compare token IDs line by line between the in-memory tokenizer and the `AutoTokenizer` reload, and check that the reloaded normalizer still applies the Bengali rules. "Loads without error" is not enough.
+
+**D. SentencePiece merger (Gemma)**
+1. Gemma's SentencePiece model is BPE: a new piece is produced only if it can be built by merging two pieces that are themselves reachable. Add missing intermediate pieces (for `ক্ষমা`: `ক্ষ`, `ক্ষম`, …) in order, and run the unreachable audit for Gemma too.
+2. `tokenizer.json` (used by `AutoTokenizer`) and `tokenizer.model` (used by the slow loader and llama.cpp) must give the same IDs on the test sentences. Add a test for this.
+3. Gemma is gated: real runs need `HF_TOKEN`. Tests use a tiny `ModelProto` built in the test.
+
+**E. Report**
+1. Add `notes: list[str]` to `MergeReport` (for example the fallback characters added, skipped merges) and `details: list[str]` to `SafetyCheckResult` (why a check failed). Both are additions to section 4A.
+2. Record that Qwen2.5/Qwen3 have 151,936 embedding rows, so only the first 267–271 new IDs fit without resizing in Phase 3.
