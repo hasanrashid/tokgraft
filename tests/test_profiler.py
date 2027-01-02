@@ -1,0 +1,553 @@
+"""Offline unit tests for the Phase 1 cross-model Bengali profiler."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unicodedata
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+import tokgraft.cli as cli_module
+from tokgraft.cli import app
+from tokgraft.profiler.engine import (
+    GATED_AUTH_REASON,
+    TokenizerLike,
+    count_intact_conjuncts,
+    detect_tokenizer_family,
+    find_bengali_conjunct_spans,
+    is_byte_fallback_token,
+    load_benchmark_slices,
+    profile_model,
+    profile_slice,
+    run_audit,
+    validate_bengali_text,
+)
+from tokgraft.schemas import (
+    AuditSummary,
+    ModelAuditReport,
+    SliceMetrics,
+    TokenizerFamily,
+)
+
+runner = CliRunner()
+
+
+class FakeBackendTokenizer:
+    """Lightweight stub mimicking Hugging Face fast backend_tokenizer.to_str()."""
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._json = json.dumps(payload)
+
+    def to_str(self) -> str:
+        return self._json
+
+
+class FakeTokenizer:
+    """Deterministic offline fake tokenizer supporting custom tokens, offsets, and families."""
+
+    def __init__(
+        self,
+        *,
+        tokens: list[str],
+        offsets: list[tuple[int, int]],
+        decoded_by_id: dict[int, str] | None = None,
+        unk_token_id: int | None = None,
+        vocab_size: int = 32000,
+        backend_payload: dict[str, Any] | None = None,
+        vocab_file: str | None = None,
+        tokenizer_family: TokenizerFamily | None = None,
+    ) -> None:
+        self._tokens = tokens
+        self._offsets = offsets
+        self._decoded_by_id = decoded_by_id or {i: tok for i, tok in enumerate(tokens)}
+        self.unk_token_id = unk_token_id
+        self._vocab_size = vocab_size
+        self.vocab_file = vocab_file
+        if tokenizer_family is not None:
+            self.tokenizer_family = tokenizer_family
+        if backend_payload is not None:
+            self.backend_tokenizer = FakeBackendTokenizer(backend_payload)
+        self.decode_calls: list[int] = []
+
+    def __call__(
+        self,
+        text: str,
+        *,
+        add_special_tokens: bool = False,
+        return_offsets_mapping: bool = True,
+    ) -> Mapping[str, Any]:
+        assert add_special_tokens is False
+        assert return_offsets_mapping is True
+        return {
+            "input_ids": list(range(len(self._tokens))),
+            "offset_mapping": list(self._offsets),
+        }
+
+    def __len__(self) -> int:
+        return self._vocab_size
+
+    def convert_ids_to_tokens(self, ids: list[int]) -> list[str]:
+        return [self._tokens[i] for i in ids]
+
+    def decode(
+        self,
+        token_ids: list[int],
+        *,
+        skip_special_tokens: bool = False,
+        clean_up_tokenization_spaces: bool = False,
+    ) -> str:
+        assert len(token_ids) == 1
+        tid = token_ids[0]
+        self.decode_calls.append(tid)
+        return self._decoded_by_id[tid]
+
+
+# ---------------------------------------------------------------------------
+# 1. Schema Validation Tests
+# ---------------------------------------------------------------------------
+
+
+def test_slice_metrics_schema_validation() -> None:
+    valid = SliceMetrics(
+        slice_name="formal",
+        total_words=10,
+        total_tokens=25,
+        total_utf8_bytes=200,
+        fallback_tokens=5,
+        fertility=2.5,
+        bytes_per_token=8.0,
+        byte_fallback_rate=20.0,
+        conjunct_count=4,
+        intact_conjuncts=3,
+        conjunct_integrity_rate=75.0,
+    )
+    assert valid.fertility == 2.5
+
+    # Reject extra unknown fields
+    with pytest.raises(ValidationError):
+        SliceMetrics.model_validate({**valid.model_dump(), "extra_key": 1})
+
+    # Reject fallback_tokens > total_tokens
+    with pytest.raises(ValidationError):
+        SliceMetrics(**{**valid.model_dump(), "fallback_tokens": 30})
+
+    # Reject intact_conjuncts > conjunct_count
+    with pytest.raises(ValidationError):
+        SliceMetrics(**{**valid.model_dump(), "intact_conjuncts": 5})
+
+    # Require 100.0 CIR when conjunct_count == 0
+    with pytest.raises(ValidationError):
+        SliceMetrics(
+            **{
+                **valid.model_dump(),
+                "conjunct_count": 0,
+                "intact_conjuncts": 0,
+                "conjunct_integrity_rate": 0.0,
+            }
+        )
+
+
+def test_model_audit_report_and_summary_schemas() -> None:
+    slice_m = SliceMetrics(
+        slice_name="colloquial",
+        total_words=5,
+        total_tokens=8,
+        total_utf8_bytes=90,
+        fallback_tokens=0,
+        fertility=1.6,
+        bytes_per_token=11.25,
+        byte_fallback_rate=0.0,
+        conjunct_count=0,
+        intact_conjuncts=0,
+        conjunct_integrity_rate=100.0,
+    )
+    report = ModelAuditReport(
+        model_id="csebuetnlp/banglabert",
+        tokenizer_family="wordpiece",
+        vocab_size=32000,
+        slices=[slice_m],
+        overall_fertility=1.6,
+        overall_bpt=11.25,
+        overall_byte_fallback_rate=0.0,
+        overall_cir=100.0,
+    )
+    summary = AuditSummary(
+        reports=[report],
+        skipped_models={"google/gemma-2-2b": GATED_AUTH_REASON},
+    )
+    round_trip = AuditSummary.model_validate_json(summary.model_dump_json())
+    assert round_trip.reports[0].model_id == "csebuetnlp/banglabert"
+    assert "google/gemma-2-2b" in round_trip.skipped_models
+
+
+# ---------------------------------------------------------------------------
+# 2. Bengali Conjunct Span & CIR Edge-Case Tests
+# ---------------------------------------------------------------------------
+
+
+def test_find_bengali_conjunct_spans_handles_3_consonants_nukta_and_joiners() -> None:
+    # 3-consonant clusters must match full 5-char span (ন+্+ত+্+র), not truncated 3-char ন্ত
+    swatantra = "স্বতন্ত্র"
+    spans = [swatantra[s:e] for s, e in find_bengali_conjunct_spans(swatantra)]
+    assert spans == ["স্ব", "ন্ত্র"]
+
+    stroke = "স্ট্রোক"
+    assert [stroke[s:e] for s, e in find_bengali_conjunct_spans(stroke)] == ["স্ট্র"]
+
+    # NFC decomposed nukta consonant ড় (ড + ়) before Hasanta in খড়্গ
+    khadga_nfc = unicodedata.normalize("NFC", "খড়্গ")
+    assert [khadga_nfc[s:e] for s, e in find_bengali_conjunct_spans(khadga_nfc)] == ["ড়্গ"]
+
+    # ZWJ র‍্য in র‍্যাব must match as a joined cluster
+    rab = "র\u200d্যাব"
+    assert [rab[s:e] for s, e in find_bengali_conjunct_spans(rab)] == ["র\u200d্য"]
+
+    # ZWNJ (ক্‌ষ) explicitly breaks ligature formation and trailing Hasanta (বাক্) is not a cluster
+    assert find_bengali_conjunct_spans("ক্\u200cষ বাক্") == []
+
+
+def test_cir_detects_split_3_consonant_cluster_and_partial_utf8_byte_overlap() -> None:
+    # Case A: "ন্ত্র" (0..5) split into ["ন্ত" (0..3), "্র" (3..5)] must score 0 intact!
+    spans_3c = find_bengali_conjunct_spans("ন্ত্র")
+    assert spans_3c == [(0, 5)]
+    assert (
+        count_intact_conjuncts(
+            conjunct_spans=spans_3c,
+            offsets=[(0, 3), (3, 5)],
+            input_ids=[10, 11],
+            fallback_flags=[False, False],
+            unk_token_id=None,
+        )
+        == 0
+    )
+
+    # Case B: Single clean token covering (0..5) scores 1 intact
+    assert (
+        count_intact_conjuncts(
+            conjunct_spans=spans_3c,
+            offsets=[(0, 5)],
+            input_ids=[42],
+            fallback_flags=[False],
+            unk_token_id=None,
+        )
+        == 1
+    )
+
+    # Case C: Partial UTF-8 byte split trap on "ক্ষ" (0..3):
+    # Middle broken token [byte3 of ক + ্ + byte1 of ষ] reports offset (0, 3),
+    # while neighbor tokens report (0, 1) and (2, 3). Must score 0 intact!
+    ksha_spans = find_bengali_conjunct_spans("ক্ষ")
+    assert ksha_spans == [(0, 3)]
+    assert (
+        count_intact_conjuncts(
+            conjunct_spans=ksha_spans,
+            offsets=[(0, 1), (0, 3), (2, 3)],
+            input_ids=[1, 2, 3],
+            fallback_flags=[True, True, True],
+            unk_token_id=None,
+        )
+        == 0
+    )
+
+    # Even if fallback_flags were False, multi-token overlap [(0, 1), (0, 3), (2, 3)] rejects it
+    assert (
+        count_intact_conjuncts(
+            conjunct_spans=ksha_spans,
+            offsets=[(0, 1), (0, 3), (2, 3)],
+            input_ids=[1, 2, 3],
+            fallback_flags=[False, False, False],
+            unk_token_id=None,
+        )
+        == 0
+    )
+
+    # Case D: WordPiece [UNK] covering entire unknown word "ক্ষৌরকর্ম" (0..9) must NOT count intact
+    rare_word = "ক্ষৌরকর্ম"
+    rare_spans = find_bengali_conjunct_spans(rare_word)
+    assert len(rare_spans) >= 1
+    assert (
+        count_intact_conjuncts(
+            conjunct_spans=rare_spans,
+            offsets=[(0, len(rare_word))],
+            input_ids=[999],
+            fallback_flags=[True],
+            unk_token_id=999,
+        )
+        == 0
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3. Tokenizer Family & Byte-Fallback Detection Tests
+# ---------------------------------------------------------------------------
+
+
+def test_detect_tokenizer_family_distinguishes_gemma_bpe_from_qwen_byte_level_bpe() -> None:
+    # Gemma fast tokenizer uses model.type == "BPE" WITH ByteFallback / <0xE0> vocab tokens
+    gemma_like = FakeTokenizer(
+        tokens=["<0xE0>"],
+        offsets=[(0, 1)],
+        backend_payload={
+            "model": {"type": "BPE", "vocab": {"<0xE0>": 229, "ক": 1000}},
+            "pre_tokenizer": {"type": "Metaspace"},
+            "decoder": {"type": "Sequence", "decoders": [{"type": "ByteFallback"}]},
+        },
+        vocab_file="/tmp/tokenizer.model",
+    )
+    assert detect_tokenizer_family(gemma_like) == "sentencepiece"
+
+    # Qwen / Llama-3 fast tokenizer uses model.type == "BPE" WITH ByteLevel
+    qwen_like = FakeTokenizer(
+        tokens=["à¦•"],
+        offsets=[(0, 1)],
+        backend_payload={
+            "model": {"type": "BPE", "vocab": {"à¦•": 500}},
+            "pre_tokenizer": {"type": "Sequence", "pretokenizers": [{"type": "ByteLevel"}]},
+            "decoder": {"type": "ByteLevel"},
+        },
+    )
+    assert detect_tokenizer_family(qwen_like) == "byte_level_bpe"
+
+    # BanglaBERT uses model.type == "WordPiece"
+    banglabert_like = FakeTokenizer(
+        tokens=["ক"],
+        offsets=[(0, 1)],
+        backend_payload={"model": {"type": "WordPiece", "vocab": {"[UNK]": 1, "ক": 50}}},
+    )
+    assert detect_tokenizer_family(banglabert_like) == "wordpiece"
+
+
+def test_byte_fallback_detection_and_decode_memoization() -> None:
+    # 1. SentencePiece hex byte tokens (<0xE0>, <0xa6>)
+    spm_tok = FakeTokenizer(
+        tokens=["<0xE0>", "<0xa6>", "বাংলা"],
+        offsets=[(0, 1), (0, 1), (1, 6)],
+        tokenizer_family="sentencepiece",
+    )
+    assert (
+        is_byte_fallback_token(
+            token_id=0,
+            token_str="<0xE0>",
+            family="sentencepiece",
+            tokenizer=spm_tok,
+            unk_token_id=None,
+        )
+        is True
+    )
+    assert (
+        is_byte_fallback_token(
+            token_id=2,
+            token_str="বাংলা",
+            family="sentencepiece",
+            tokenizer=spm_tok,
+            unk_token_id=None,
+        )
+        is False
+    )
+
+    # 2. Byte-Level BPE (\ufffd) + verify repeated token IDs are decoded only ONCE via cache
+    text = "ক্ষ ক্ষ"
+
+    # Override __call__ to repeat token ID 0 twice and token ID 2 once
+    class RepeatingBPETokenizer(FakeTokenizer):
+        def __call__(
+            self,
+            text: str,
+            *,
+            add_special_tokens: bool = False,
+            return_offsets_mapping: bool = True,
+        ) -> Mapping[str, Any]:
+            return {
+                "input_ids": [0, 0, 2],
+                "offset_mapping": [(0, 1), (1, 3), (4, 7)],
+            }
+
+    rep_tok = RepeatingBPETokenizer(
+        tokens=["b0", "b1", "clean"],
+        offsets=[(0, 1), (1, 3), (4, 7)],
+        decoded_by_id={0: "\ufffd", 1: "\ufffd", 2: "ক্ষ"},
+        tokenizer_family="byte_level_bpe",
+    )
+    metrics = profile_slice(
+        slice_name="sample",
+        text=text,
+        tokenizer=rep_tok,
+        family="byte_level_bpe",
+    )
+    assert metrics.fallback_tokens == 2
+    assert metrics.byte_fallback_rate == pytest.approx((2 / 3) * 100.0)
+    # Token ID 0 appeared twice, so memoization should decode ID 0 once and ID 2 once (2 total)
+    assert sorted(rep_tok.decode_calls) == [0, 2]
+
+    # 3. WordPiece ([UNK] via unk_token_id)
+    wp_tok = FakeTokenizer(
+        tokens=["বাংলা", "[UNK]"],
+        offsets=[(0, 5), (6, 9)],
+        unk_token_id=1,
+        tokenizer_family="wordpiece",
+    )
+    wp_metrics = profile_slice(
+        slice_name="wp_sample",
+        text="বাংলা ক্ষ",
+        tokenizer=wp_tok,
+        family="wordpiece",
+    )
+    assert wp_metrics.fallback_tokens == 1
+    assert wp_metrics.byte_fallback_rate == pytest.approx(50.0)
+    assert wp_metrics.intact_conjuncts == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. Pooled Aggregation, Input Validation & Gated Error Handling Tests
+# ---------------------------------------------------------------------------
+
+
+def test_profile_model_pools_overall_metrics_across_slices() -> None:
+    # literary slice has 2 intact conjuncts ("ক্ষ জ্ঞ"), colloquial slice has 1 broken ("ক্ষ")
+    class SliceAwareTokenizer(FakeTokenizer):
+        def __call__(
+            self,
+            text: str,
+            *,
+            add_special_tokens: bool = False,
+            return_offsets_mapping: bool = True,
+        ) -> Mapping[str, Any]:
+            if "জ্ঞ" in text:
+                return {"input_ids": [0, 1], "offset_mapping": [(0, 3), (4, 7)]}
+            return {"input_ids": [2, 3], "offset_mapping": [(0, 1), (1, 3)]}
+
+    tok = SliceAwareTokenizer(
+        tokens=["ক্ষ", "জ্ঞ", "ক", "্ষ"],
+        offsets=[],
+        decoded_by_id={0: "ক্ষ", 1: "জ্ঞ", 2: "ক", 3: "্ষ"},
+        tokenizer_family="byte_level_bpe",
+    )
+    report = profile_model(
+        model_id="test/pooled-model",
+        tokenizer=tok,
+        slices=[("literary", "ক্ষ জ্ঞ"), ("colloquial", "ক্ষ")],
+    )
+    # Pooled CIR must be 2 / 3 = 66.67% (NOT unweighted average (100% + 0%) / 2 = 50.0%)
+    assert report.overall_cir == pytest.approx((2 / 3) * 100.0)
+
+
+def test_input_validation_and_canonical_slice_order(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="empty"):
+        validate_bengali_text("   \n\t  ", source_name="empty.txt")
+
+    with pytest.raises(ValueError, match="no Bengali script"):
+        validate_bengali_text("Hello world! 12345 only Latin.", source_name="english.txt")
+
+    with pytest.raises(ValueError, match="does not exist"):
+        load_benchmark_slices(tmp_path / "missing_dir")
+
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    with pytest.raises(ValueError, match="No .txt benchmark"):
+        load_benchmark_slices(empty_dir)
+
+    # Create slices out of alphabetical order and verify canonical slice ordering
+    slices_dir = tmp_path / "slices"
+    slices_dir.mkdir()
+    for name in ("colloquial", "extra", "literary", "formal"):
+        (slices_dir / f"{name}.txt").write_text(f"বাংলা বাক্য ({name})।", encoding="utf-8")
+
+    loaded = load_benchmark_slices(slices_dir)
+    assert [name for name, _ in loaded] == ["formal", "literary", "colloquial", "extra"]
+
+
+def test_gated_model_auth_errors_caught_into_skipped_models(tmp_path: Path) -> None:
+    (tmp_path / "formal.txt").write_text("বাংলাদেশের অর্থনীতি ও শিক্ষা।", encoding="utf-8")
+
+    good_tok = FakeTokenizer(
+        tokens=["বাংলাদেশের", "অর্থনীতি", "ও", "শিক্ষা।"],
+        offsets=[(0, 10), (11, 19), (20, 21), (22, 29)],
+        tokenizer_family="wordpiece",
+    )
+
+    def fake_loader(model_id: str) -> TokenizerLike:
+        if "llama" in model_id.lower() or "gemma" in model_id.lower():
+            msg = (
+                f"You are trying to access a gated repo ({model_id}). "
+                "401 Client Error: Cannot access gated repo."
+            )
+            raise OSError(msg)
+        return good_tok
+
+    summary = run_audit(
+        models=[
+            "meta-llama/Meta-Llama-3-8B",
+            "csebuetnlp/banglabert",
+            "google/gemma-2-2b",
+        ],
+        benchmarks_dir=tmp_path,
+        tokenizer_loader=fake_loader,
+    )
+    assert [r.model_id for r in summary.reports] == ["csebuetnlp/banglabert"]
+    assert set(summary.skipped_models.keys()) == {
+        "meta-llama/Meta-Llama-3-8B",
+        "google/gemma-2-2b",
+    }
+    for reason in summary.skipped_models.values():
+        assert "HF_TOKEN" in reason
+
+
+def test_cli_profile_end_to_end_offline_and_no_torch_imported(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slices_dir = tmp_path / "benchmarks"
+    slices_dir.mkdir()
+    (slices_dir / "formal.txt").write_text("স্বতন্ত্র শিক্ষা ব্যবস্থা।", encoding="utf-8")
+
+    fake_tok = FakeTokenizer(
+        tokens=["স্বতন্ত্র", "শিক্ষা", "ব্যবস্থা।"],
+        offsets=[(0, 9), (10, 16), (17, 26)],
+        tokenizer_family="wordpiece",
+    )
+
+    def fake_run_audit(*, models: list[str], benchmarks_dir: Path) -> AuditSummary:
+        return run_audit(
+            models=models,
+            benchmarks_dir=benchmarks_dir,
+            tokenizer_loader=lambda m: (
+                (_ for _ in ()).throw(OSError("403 gated repo"))
+                if "gemma" in m
+                else fake_tok
+            ),
+        )
+
+    monkeypatch.setattr(cli_module, "run_audit", fake_run_audit)
+    out_json = tmp_path / "out" / "audit.json"
+
+    result = runner.invoke(
+        app,
+        [
+            "profile",
+            "-m",
+            "csebuetnlp/banglabert",
+            "-m",
+            "google/gemma-2-2b",
+            "-b",
+            str(slices_dir),
+            "-o",
+            str(out_json),
+        ],
+        env={"COLUMNS": "140"},
+    )
+    assert result.exit_code == 0, result.stdout
+    assert "csebuetnlp/banglabert" in result.stdout
+    assert "google/gemma-2-2b" in result.stdout
+    assert out_json.is_file()
+
+    parsed = AuditSummary.model_validate_json(out_json.read_text(encoding="utf-8"))
+    assert len(parsed.reports) == 1
+    assert parsed.reports[0].overall_cir == 100.0
+    assert "google/gemma-2-2b" in parsed.skipped_models
+    assert "torch" not in sys.modules

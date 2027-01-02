@@ -98,9 +98,11 @@ tokgraft/
 │   ├── miner/           # Continued-BPE & SentencePiece candidate extraction
 │   ├── surgery/         # ByteLevel JSON & SentencePiece ModelProto mergers
 │   └── init_embed/      # L2-norm-scaled subword init & tied-weight sync
+├── prompts/             # Prompt-as-code Markdown specifications driving code generation
 ├── benchmarks/          # Standardized Bengali eval suites (formal, literary, colloquial)
 ├── notebooks/           # Phase 1–3 reproducible T4/L4 experiments
 ├── tests/               # Automated regression suite (special tokens, CIR, L2 norms)
+├── AGENTS.md            # Persistent agent rules (Prompt-as-Code reviewer & mentor)
 ├── pyproject.toml
 └── README.md
 ```

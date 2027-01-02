@@ -17,3 +17,9 @@ def project_root() -> Path:
 def benchmarks_dir(project_root: Path) -> Path:
     """Return the path to the standardized Bengali benchmark slices directory."""
     return project_root / "benchmarks"
+
+
+@pytest.fixture(scope="session")
+def prompts_dir(project_root: Path) -> Path:
+    """Return the path to the prompt-as-code Markdown specifications directory."""
+    return project_root / "prompts"

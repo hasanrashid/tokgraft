@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
 
 import typer
 from rich.console import Console
 from rich.panel import Panel
+from rich.table import Table
 
 from tokgraft import __version__
+from tokgraft.profiler.engine import DEFAULT_MODELS, run_audit
+from tokgraft.schemas import AuditSummary
 
 console = Console()
 
@@ -38,6 +42,45 @@ def _not_implemented_yet(command_name: str, stage: str, phase: str) -> None:
     raise typer.Exit(code=1)
 
 
+def _render_audit_summary(summary: AuditSummary) -> None:
+    """Render a side-by-side Rich table of overall cross-model Bengali tokenization scores."""
+    table = Table(
+        title="tokgraft Phase 1 — Cross-Model Bengali Tokenizer Audit",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    table.add_column("Model", style="bold", overflow="fold")
+    table.add_column("Family", overflow="fold")
+    table.add_column("Vocab", justify="right", no_wrap=True)
+    table.add_column("Fertility", justify="right", no_wrap=True)
+    table.add_column("BPT", justify="right", no_wrap=True)
+    table.add_column("Byte-FB %", justify="right", no_wrap=True)
+    table.add_column("CIR %", justify="right", no_wrap=True)
+
+    for report in summary.reports:
+        table.add_row(
+            report.model_id,
+            report.tokenizer_family,
+            f"{report.vocab_size:,}",
+            f"{report.overall_fertility:.2f}",
+            f"{report.overall_bpt:.2f}",
+            f"{report.overall_byte_fallback_rate:.2f}%",
+            f"{report.overall_cir:.2f}%",
+        )
+
+    if summary.reports:
+        console.print(table)
+    else:
+        console.print(
+            "[yellow]No models were profiled (all requested models were skipped).[/yellow]"
+        )
+
+    if summary.skipped_models:
+        console.print("\n[bold yellow]Skipped Models:[/bold yellow]")
+        for model_id, reason in summary.skipped_models.items():
+            console.print(f"  • [bold]{model_id}[/bold]: {reason}")
+
+
 @app.callback()
 def main(
     version: Annotated[
@@ -55,13 +98,50 @@ def main(
 
 
 @app.command("profile")
-def profile_cmd() -> None:
+def profile_cmd(
+    models: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--models",
+            "-m",
+            help=(
+                "Hugging Face model IDs to audit. Repeat -m/--models for multiple models "
+                "(defaults to Qwen/Qwen2.5-1.5B and csebuetnlp/banglabert)."
+            ),
+        ),
+    ] = None,
+    benchmarks_dir: Annotated[
+        Path,
+        typer.Option(
+            "--benchmarks-dir",
+            "-b",
+            help="Directory containing UTF-8 Bengali .txt benchmark slices.",
+        ),
+    ] = Path("benchmarks"),
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Path to write the JSON AuditSummary report.",
+        ),
+    ] = Path("phase1_audit.json"),
+) -> None:
     """Stage 1: Audit Bengali subword fertility, BPT, byte-fallback %, and CIR."""
-    _not_implemented_yet(
-        command_name="profile",
-        stage="Stage 1: Cross-Model Fertility & Fragmentation Profiler",
-        phase="Phase 1",
-    )
+    target_models = list(models) if models else list(DEFAULT_MODELS)
+
+    try:
+        summary = run_audit(models=target_models, benchmarks_dir=benchmarks_dir)
+    except ValueError as exc:
+        console.print(f"[bold red]Validation error:[/bold red] {exc}")
+        raise typer.Exit(code=1) from exc
+
+    _render_audit_summary(summary)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(summary.model_dump_json(indent=2) + "\n", encoding="utf-8")
+        console.print(f"\nSaved audit report to [bold green]{output}[/bold green]")
 
 
 @app.command("mine")
