@@ -94,3 +94,48 @@ So `direct_add` stays the default: it is the only strategy that keeps conjuncts 
 8. **Not tested with real Llama-3 or Gemma files.** Both are gated (need `HF_TOKEN`). Gemma is covered by a tiny SentencePiece BPE model built in the tests; Llama-3 shares the Byte-Level BPE code path with Qwen.
 9. **No real mining run yet.** Sangraha (`verified/ben/data-0.parquet`, about 392 MB, needs `pyarrow`) is waiting for Hasan's OK to download.
 10. **Embedding rows:** Qwen2.5 has 151,936 embedding rows, so only the first 271 new IDs fit. The `direct_add` run adds 327, so Phase 3 must resize the embeddings. The report notes this.
+
+## Real mining run on Sangraha (2027-01-02)
+
+Hasan approved the download. Corpus: `verified/ben/data-0.parquet` from `ai4bharat/sangraha` (391,867,808 bytes, 149,797 documents, about 1,010 MB of text). Every 20th document was taken until 50 MB, giving `data/sangraha_bn_50mb.txt` (7,280 documents, 71,236 lines). `data/` is git-ignored. `pyarrow` was installed into `.venv` for this step only; it is not a tokgraft dependency.
+
+The pieces were mined from Sangraha and scored on `benchmarks/`, so unlike the smoke run above, the scoring text was not used for mining.
+
+```powershell
+.\.venv\Scripts\tokgraft.exe mine --base-model Qwen/Qwen2.5-1.5B --corpus data/sangraha_bn_50mb.txt --num-tokens 2000 --strategy direct_add --output artifacts/sangraha_mined_direct_add.json
+.\.venv\Scripts\tokgraft.exe merge --base-model Qwen/Qwen2.5-1.5B --mined artifacts/sangraha_mined_direct_add.json --output-dir artifacts/qwen_bn_sangraha_direct_add --verify-benchmarks benchmarks
+```
+Same commands with `continued_bpe`. Mining took about 24 s (`direct_add`) and 17 s (`continued_bpe`); each merge took about 11 s.
+
+| | Base Qwen2.5 | `direct_add` | `continued_bpe` | BanglaBERT (reference) |
+|---|---|---|---|---|
+| Pieces mined (2,000 asked) | | 2,000 | 1,928 (302 already in vocab) | |
+| Fertility (pieces per word) | 7.81 | 3.77 | 4.06 | 1.35 |
+| Bytes per token | 2.55 | 5.29 | 4.91 | 14.75 |
+| Bengali byte fallback | 61.66% | 0.00% | 5.70% | 0% |
+| CIR (conjuncts kept whole) | 0% | 76.23% | 0% | 97.74% |
+| Safety checks | | all PASS | all PASS | |
+| Vocab size | 151,665 | 153,760 (+2,095) | 153,612 (+1,947) | |
+
+`direct_add` by slice:
+
+| Slice | Fertility before → after | CIR after |
+|---|---|---|
+| formal | 8.75 → 3.48 | 90.1% |
+| literary | 8.64 → 4.51 | 68.2% |
+| colloquial | 6.02 → 3.23 | 73.1% |
+
+Examples with the `direct_add` tokenizer (word encoded with a leading space):
+
+| Word | Base pieces | After | Pieces after |
+|---|---|---|---|
+| ` স্বাধীনতা` | 11 | 2 | ` ` `স্বাধীনতা` |
+| ` করেছিলেন` | 9 | 3 | ` ` `করে` `ছিলেন` |
+| ` বাংলাদেশের` | 11 | 4 | ` ` `বাংলাদেশ` `ে` `র` |
+| ` ক্ষমা` | 6 | 3 | ` ` `ক্ষম` `া` |
+
+### Findings from this run
+
+1. **The space before each word is now its own token.** Base Qwen glues the space to the next piece (` �`); added tokens are matched without the space, so every Bengali word pays one extra token for it. In the table above, 1 of the 2 to 4 pieces is always the space. Possible fix for a next step: also mine leading-space variants (` করে`) of the most frequent pieces. Not done yet.
+2. **`continued_bpe` leaves 5.7% Bengali fallback** because its guard adds only characters that are still split and not inside a new token (19 characters here). `direct_add` stays the default.
+3. **Embedding rows:** +2,095 new IDs against room for 271 in Qwen2.5's embedding table, so Phase 3 must resize the embeddings.
