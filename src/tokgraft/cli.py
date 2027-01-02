@@ -71,6 +71,9 @@ def _render_audit_summary(summary: AuditSummary) -> None:
 
     if summary.reports:
         console.print(table)
+        for report in summary.reports:
+            for note in report.notes:
+                console.print(f"Note: {escape(note)}", soft_wrap=True)
     else:
         console.print(
             "[yellow]No models were profiled (all requested models were skipped).[/yellow]"

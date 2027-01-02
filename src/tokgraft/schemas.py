@@ -58,6 +58,7 @@ class ModelAuditReport(TokgraftBaseModel):
     overall_bpt: float = Field(gt=0.0)
     overall_byte_fallback_rate: float = Field(ge=0.0, le=100.0)
     overall_cir: float = Field(ge=0.0, le=100.0)
+    notes: list[str] = Field(default_factory=list)
 
 
 class AuditSummary(TokgraftBaseModel):

@@ -632,6 +632,39 @@ def test_cli_prints_one_line_and_exits_1_on_load_error(
     assert not out_json.exists()
 
 
+def test_banglabert_note_is_in_report_json_and_cli_but_not_for_qwen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    note = "BanglaBERT measured without its own text cleanup step"
+    (tmp_path / "formal.txt").write_text("বাংলা", encoding="utf-8")
+    fake_tok = FakeTokenizer(tokens=["বাংলা"], offsets=[(0, 5)], tokenizer_family="wordpiece")
+
+    def fake_run_audit(*, models: list[str], benchmarks_dir: Path) -> AuditSummary:
+        return run_audit(
+            models=models, benchmarks_dir=benchmarks_dir, tokenizer_loader=lambda _: fake_tok
+        )
+
+    monkeypatch.setattr(cli_module, "run_audit", fake_run_audit)
+
+    def profile(model_id: str) -> tuple[str, AuditSummary]:
+        out_json = tmp_path / "audit.json"
+        result = runner.invoke(
+            app, ["profile", "-m", model_id, "-b", str(tmp_path), "-o", str(out_json)]
+        )
+        assert result.exit_code == 0, result.stdout
+        return result.stdout, AuditSummary.model_validate_json(
+            out_json.read_text(encoding="utf-8")
+        )
+
+    stdout, saved = profile("csebuetnlp/banglabert")
+    assert f"Note: {note}" in stdout
+    assert saved.reports[0].notes == [note]
+
+    stdout, saved = profile("Qwen/Qwen2.5-1.5B")
+    assert "Note:" not in stdout
+    assert saved.reports[0].notes == []
+
+
 def test_cli_profile_end_to_end_offline_and_no_torch_imported(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

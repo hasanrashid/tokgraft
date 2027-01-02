@@ -54,6 +54,11 @@ DEFAULT_MODELS: tuple[str, ...] = (
 GATED_AUTH_REASON = "Requires Hugging Face login / HF_TOKEN"
 MODEL_NOT_FOUND_REASON = "Model not found, or private. Check the ID"
 
+# Caveats saved with a model's scores and printed under the CLI table
+MODEL_NOTES: dict[str, tuple[str, ...]] = {
+    "csebuetnlp/banglabert": ("BanglaBERT measured without its own text cleanup step",),
+}
+
 # Hub errors that can carry a 401/403 status but that logging in would not fix.
 # Looked up by name because older huggingface_hub releases lack some of them.
 _NOT_LOGIN_ERRORS: tuple[type[BaseException], ...] = tuple(
@@ -468,6 +473,7 @@ def profile_model(
         overall_bpt=overall_bpt,
         overall_byte_fallback_rate=overall_byte_fallback_rate,
         overall_cir=overall_cir,
+        notes=list(MODEL_NOTES.get(model_id, ())),
     )
 
 
@@ -557,6 +563,7 @@ __all__ = [
     "CANONICAL_SLICE_ORDER",
     "DEFAULT_MODELS",
     "GATED_AUTH_REASON",
+    "MODEL_NOTES",
     "MODEL_NOT_FOUND_REASON",
     "ModelLoadError",
     "SENTENCEPIECE_HEX_BYTE_RE",
