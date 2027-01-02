@@ -1,0 +1,542 @@
+"""Bengali subword miner: finds new Bengali pieces worth adding to a base tokenizer.
+
+Two strategies (see `prompts/phase_2_prompt_as_code_instructions.md`, section 4C):
+
+- `direct_add` (default for Byte-Level BPE, plan B2): train a character-level BPE on the
+  normalized corpus, keep Bengali pieces that start and end on a letter boundary, rank them
+  by estimated tokens saved, then, for Byte-Level BPE, check them with the real base
+  tokenizer plus the candidates as added tokens and drop pieces that save nothing or that
+  cut a conjunct.
+- `continued_bpe`: train a Byte-Level BPE with the base tokenizer's own pre-tokenizer and
+  keep the new merges whose parts already exist, in merge order. In Qwen and Llama-3 these
+  merges cannot cross a hasanta, so they cannot produce a conjunct such as `ক্ষ` (plan B2);
+  this strategy is kept for comparison.
+
+No model weights and no `torch`: only tokenizer files are loaded.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers, trainers
+
+from tokgraft.normalizer import normalize_bengali
+from tokgraft.profiler.engine import (
+    BENGALI_CHAR_RE,
+    default_tokenizer_loader,
+    detect_tokenizer_family,
+)
+from tokgraft.schemas import MinedToken, MinedVocabulary, MiningStrategy, TokenizerFamily
+
+WORDPIECE_REJECTION = (
+    "WordPiece models like BanglaBERT are baseline-only and do not support "
+    "BPE/SentencePiece surgery"
+)
+
+MIN_TOKENS = 1
+MAX_TOKENS = 50_000
+
+HASANTA = "\u09cd"
+NUKTA = "\u09bc"
+ZWJ = "\u200d"
+ZWNJ = "\u200c"
+
+# A Bengali "word": a run of Bengali-block characters and joiners.
+BENGALI_WORD_RE = re.compile(r"[\u0980-\u09ff\u200c\u200d]+")
+
+# Characters that attach to the character before them. A piece must not start with one,
+# and a match must not end right before one.
+_ATTACHING = frozenset([HASANTA, NUKTA, ZWJ, ZWNJ])
+
+
+def _is_attaching(char: str) -> bool:
+    return char in _ATTACHING or unicodedata.category(char) in ("Mn", "Mc")
+
+
+def is_boundary_aligned(piece: str) -> bool:
+    """True if `piece` starts on a letter and does not end in the middle of a cluster.
+
+    Examples: `ক্ষমা` -> True; `্ষম` (starts with a hasanta) -> False;
+    `ক্` (ends with a hasanta) -> False; `ড` + `়` -> True.
+    """
+    if not piece or _is_attaching(piece[0]):
+        return False
+    return piece[-1] not in (HASANTA, ZWJ, ZWNJ)
+
+
+def is_bengali_piece(piece: str) -> bool:
+    """True if every character is in the Bengali block or a joiner, and at least one letter."""
+    return bool(BENGALI_WORD_RE.fullmatch(piece)) and BENGALI_CHAR_RE.search(piece) is not None
+
+
+# ---------------------------------------------------------------------------
+# Corpus
+# ---------------------------------------------------------------------------
+
+
+def _corpus_files(corpus: Path) -> list[Path]:
+    if not corpus.exists():
+        msg = f"Corpus path does not exist: {corpus}"
+        raise ValueError(msg)
+    if corpus.is_file():
+        if corpus.suffix.lower() != ".txt":
+            msg = f"Corpus file must be a .txt file: {corpus}"
+            raise ValueError(msg)
+        return [corpus]
+    files = sorted(corpus.glob("*.txt"))
+    if not files:
+        msg = f"No .txt corpus files found in: {corpus}"
+        raise ValueError(msg)
+    return files
+
+
+def load_corpus_lines(corpus: Path) -> list[str]:
+    """Read a .txt file or a folder of .txt files, normalize each line, drop empty lines.
+
+    Raises ValueError for a missing path, no .txt files, or no Bengali text at all.
+    """
+    lines: list[str] = []
+    for path in _corpus_files(corpus):
+        with path.open(encoding="utf-8") as handle:
+            for raw in handle:
+                line = normalize_bengali(raw.strip())
+                if line:
+                    lines.append(line)
+    if not lines:
+        msg = f"Corpus is empty: {corpus}"
+        raise ValueError(msg)
+    if not any(BENGALI_CHAR_RE.search(line) for line in lines):
+        msg = f"Corpus contains no Bengali script characters (U+0980..U+09FF): {corpus}"
+        raise ValueError(msg)
+    return lines
+
+
+def count_bengali_words(lines: Iterable[str]) -> Counter[str]:
+    """Count Bengali words (runs of Bengali characters) across normalized lines."""
+    counts: Counter[str] = Counter()
+    for line in lines:
+        counts.update(BENGALI_WORD_RE.findall(line))
+    return counts
+
+
+# ---------------------------------------------------------------------------
+# Base tokenizer helpers
+# ---------------------------------------------------------------------------
+
+
+def backend_of(tokenizer: Any) -> Tokenizer:
+    """Return the `tokenizers.Tokenizer` behind a Hugging Face fast tokenizer."""
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if isinstance(backend, Tokenizer):
+        return backend
+    if isinstance(tokenizer, Tokenizer):
+        return tokenizer
+    msg = "Base tokenizer must be a Hugging Face fast tokenizer (tokenizer.json)."
+    raise ValueError(msg)
+
+
+def check_supported_family(family: TokenizerFamily) -> None:
+    """Reject WordPiece and unknown tokenizer families with a clear ValueError."""
+    if family == "wordpiece":
+        raise ValueError(WORDPIECE_REJECTION)
+    if family == "unknown":
+        msg = "Unsupported tokenizer family 'unknown': expected Byte-Level BPE or SentencePiece."
+        raise ValueError(msg)
+
+
+def _token_counts(backend: Tokenizer, texts: Sequence[str]) -> list[int]:
+    if not texts:
+        return []
+    encodings = backend.encode_batch(list(texts), add_special_tokens=False)
+    return [len(enc.ids) for enc in encodings]
+
+
+def _byte_decoder() -> dict[str, int]:
+    """Inverse of the GPT-2 byte-to-unicode table used by the ByteLevel pre-tokenizer."""
+    printable = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    byte_values = list(printable)
+    code_points = list(printable)
+    extra = 0
+    for b in range(256):
+        if b not in byte_values:
+            byte_values.append(b)
+            code_points.append(256 + extra)
+            extra += 1
+    return {chr(cp): b for b, cp in zip(byte_values, code_points)}
+
+
+_BYTE_DECODER = _byte_decoder()
+_BYTE_ENCODER = {b: ch for ch, b in _BYTE_DECODER.items()}
+
+
+def bytelevel_to_text(piece: str) -> str | None:
+    """Decode a ByteLevel vocab string (e.g. `à¦ķ`) to text, or None if not valid UTF-8."""
+    try:
+        raw = bytes(_BYTE_DECODER[ch] for ch in piece)
+        return raw.decode("utf-8")
+    except (KeyError, UnicodeDecodeError):
+        return None
+
+
+def text_to_bytelevel(text: str) -> str:
+    """Encode text to its ByteLevel vocab string (`ক` -> `à¦ķ`)."""
+    return "".join(_BYTE_ENCODER[b] for b in text.encode("utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# Strategy: direct_add
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Candidate:
+    text: str
+    frequency: int
+    base_tokens: int
+    score: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.score = float(self.frequency * (self.base_tokens - 1))
+
+
+def _train_char_bpe(words: Counter[str], vocab_size: int) -> Tokenizer:
+    """Train a character-level BPE on Bengali words (marks stay with their letters)."""
+    tok = Tokenizer(models.BPE())
+    tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    trainer = trainers.BpeTrainer(vocab_size=vocab_size, min_frequency=2, show_progress=False)
+
+    def _iter() -> Iterator[str]:
+        for word, freq in words.items():
+            # Repeat each word (capped) so frequent words weigh more without huge iterators.
+            yield " ".join([word] * min(freq, 50))
+
+    tok.train_from_iterator(_iter(), trainer=trainer, length=len(words))
+    return tok
+
+
+def _piece_frequencies(bpe: Tokenizer, words: Counter[str]) -> Counter[str]:
+    items = list(words.items())
+    encodings = bpe.encode_batch([w for w, _ in items], add_special_tokens=False)
+    freqs: Counter[str] = Counter()
+    for (_, freq), enc in zip(items, encodings):
+        for token in enc.tokens:
+            freqs[token] += freq
+    return freqs
+
+
+@dataclass
+class _Simulation:
+    contribution: dict[str, float]
+    misaligned: dict[str, float]
+    occurrences: dict[str, float]
+
+
+def _simulate_added_tokens(
+    base: Tokenizer,
+    candidates: Sequence[str],
+    words: Sequence[tuple[str, int]],
+    base_counts: Sequence[int],
+) -> _Simulation:
+    """Encode words with the base tokenizer plus `candidates` as added tokens.
+
+    For each candidate: tokens saved (shared among the new tokens in a word), and how often
+    a match starts or ends inside a letter cluster (for example `লক` matching the start of
+    `লক্ষ্য` and cutting the conjunct `ক্ষ`).
+    """
+    augmented = Tokenizer.from_str(base.to_str())
+    start_id = augmented.get_vocab_size(with_added_tokens=True)
+    augmented.add_tokens([AddedToken(c, normalized=True) for c in candidates])
+    id_to_text = {augmented.token_to_id(c): c for c in candidates}
+
+    contribution: dict[str, float] = dict.fromkeys(candidates, 0.0)
+    misaligned: dict[str, float] = dict.fromkeys(candidates, 0.0)
+    occurrences: dict[str, float] = dict.fromkeys(candidates, 0.0)
+
+    texts = [" " + w for w, _ in words]
+    encodings = augmented.encode_batch(texts, add_special_tokens=False)
+    for (text, (_, freq), base_n, enc) in zip(texts, words, base_counts, encodings):
+        new_positions = [
+            (i, tid) for i, tid in enumerate(enc.ids) if tid >= start_id and tid in id_to_text
+        ]
+        if not new_positions:
+            continue
+        saved = (base_n - len(enc.ids)) * freq
+        share = saved / len(new_positions)
+        for i, tid in new_positions:
+            piece = id_to_text[tid]
+            contribution[piece] += share
+            occurrences[piece] += freq
+            start, end = enc.offsets[i]
+            starts_inside = start > 0 and text[start - 1] in (HASANTA, ZWJ)
+            ends_inside = end < len(text) and _is_attaching(text[end])
+            if starts_inside or ends_inside:
+                misaligned[piece] += freq
+    return _Simulation(contribution, misaligned, occurrences)
+
+
+def _mine_direct_add(
+    *,
+    base: Tokenizer,
+    family: TokenizerFamily,
+    words: Counter[str],
+    num_tokens: int,
+    max_misaligned_rate: float,
+    refine_rounds: int,
+    simulation_words: int,
+) -> tuple[list[MinedToken], int]:
+    bpe = _train_char_bpe(words, vocab_size=max(num_tokens * 4, 1000))
+    piece_freqs = _piece_frequencies(bpe, words)
+    pool_texts = [
+        p for p, f in piece_freqs.items()
+        if f >= 2 and len(p) >= 2 and is_bengali_piece(p) and is_boundary_aligned(p)
+    ]
+    base_counts = _token_counts(base, pool_texts)
+    skipped_existing = sum(1 for n in base_counts if n <= 1)
+    pool = sorted(
+        (
+            _Candidate(text=p, frequency=piece_freqs[p], base_tokens=n)
+            for p, n in zip(pool_texts, base_counts)
+            if n > 1
+        ),
+        key=lambda c: (-c.score, c.text),
+    )
+
+    if family != "byte_level_bpe" or refine_rounds <= 0:
+        return [MinedToken(text=c.text, score=c.score) for c in pool[:num_tokens]], skipped_existing
+
+    # Refine with the real base tokenizer (Byte-Level BPE: candidates become added tokens).
+    top_words = words.most_common(simulation_words)
+    word_base_counts = _token_counts(base, [" " + w for w, _ in top_words])
+    rejected: set[str] = set()
+    selected: list[_Candidate] = []
+    sim: _Simulation | None = None
+    for _ in range(refine_rounds):
+        selected = [c for c in pool if c.text not in rejected][:num_tokens]
+        sim = _simulate_added_tokens(base, [c.text for c in selected], top_words, word_base_counts)
+        newly_rejected = {
+            c.text
+            for c in selected
+            if sim.contribution[c.text] <= 0.0
+            or (
+                sim.occurrences[c.text] > 0
+                and sim.misaligned[c.text] / sim.occurrences[c.text] > max_misaligned_rate
+            )
+        }
+        if not newly_rejected:
+            break
+        rejected |= newly_rejected
+    selected = [c for c in pool if c.text not in rejected][:num_tokens]
+    if sim is not None:
+        scores = sim.contribution
+        selected.sort(key=lambda c: (-scores.get(c.text, c.score), c.text))
+    return (
+        [
+            MinedToken(text=c.text, score=round(sim.contribution.get(c.text, c.score), 3))
+            if sim is not None
+            else MinedToken(text=c.text, score=c.score)
+            for c in selected
+        ],
+        skipped_existing,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Strategy: continued_bpe
+# ---------------------------------------------------------------------------
+
+
+def _train_bytelevel_bpe(base: Tokenizer, lines: Sequence[str], vocab_size: int) -> list[str]:
+    """Train a Byte-Level BPE with the base pre-tokenizer; return merges in order."""
+    tok = Tokenizer(models.BPE())
+    tok.normalizer = base.normalizer
+    tok.pre_tokenizer = base.pre_tokenizer
+    trainer = trainers.BpeTrainer(
+        vocab_size=vocab_size,
+        min_frequency=2,
+        show_progress=False,
+        initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+    )
+    tok.train_from_iterator(lines, trainer=trainer, length=len(lines))
+    raw_merges = json.loads(tok.to_str())["model"]["merges"]
+    merges: list[str] = []
+    for merge in raw_merges:
+        merges.append(" ".join(merge) if isinstance(merge, list) else str(merge))
+    return merges
+
+
+def _base_vocab_strings(base: Tokenizer) -> set[str]:
+    return set(base.get_vocab(with_added_tokens=True))
+
+
+def _mine_continued_bpe_bytelevel(
+    *, base: Tokenizer, lines: Sequence[str], num_tokens: int
+) -> tuple[list[MinedToken], list[tuple[str, str]], int]:
+    base_vocab = _base_vocab_strings(base)
+    merges = _train_bytelevel_bpe(base, lines, vocab_size=256 + num_tokens * 4)
+    available = set(base_vocab)
+    tokens: list[MinedToken] = []
+    kept_merges: list[tuple[str, str]] = []
+    skipped_existing = 0
+    for rank, merge in enumerate(merges):
+        left, _, right = merge.partition(" ")
+        merged = left + right
+        if merged in base_vocab:
+            skipped_existing += 1
+            continue
+        if left not in available or right not in available:
+            continue
+        text = bytelevel_to_text(merged)
+        if text is None or BENGALI_CHAR_RE.search(text) is None:
+            continue
+        if not is_bengali_piece(text.lstrip(" ")):
+            continue
+        available.add(merged)
+        kept_merges.append((left, right))
+        tokens.append(MinedToken(text=text, score=float(rank)))
+        if len(tokens) >= num_tokens:
+            break
+    return tokens, kept_merges, skipped_existing
+
+
+def _mine_continued_bpe_sentencepiece(
+    *, base: Tokenizer, words: Counter[str], num_tokens: int
+) -> tuple[list[MinedToken], int]:
+    """Pieces from a character BPE in merge order; parts must already exist (chain order)."""
+    bpe = _train_char_bpe(words, vocab_size=max(num_tokens * 4, 1000))
+    raw_merges = json.loads(bpe.to_str())["model"]["merges"]
+    base_vocab = _base_vocab_strings(base)
+    available = {p.lstrip("\u2581") for p in base_vocab}
+    tokens: list[MinedToken] = []
+    skipped_existing = 0
+    for rank, merge in enumerate(raw_merges):
+        left, right = (merge if isinstance(merge, list) else str(merge).split(" ", 1))
+        merged = left + right
+        if merged in available:
+            skipped_existing += 1
+            continue
+        if left not in available or right not in available:
+            continue
+        if not (is_bengali_piece(merged) and is_boundary_aligned(merged)):
+            continue
+        available.add(merged)
+        tokens.append(MinedToken(text=merged, score=float(rank)))
+        if len(tokens) >= num_tokens:
+            break
+    return tokens, skipped_existing
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def default_strategy_for(family: TokenizerFamily) -> MiningStrategy:
+    """`direct_add` for every supported family (plan B2)."""
+    check_supported_family(family)
+    return "direct_add"
+
+
+def mine_bengali_vocab(
+    *,
+    base_model_id: str,
+    corpus: Path,
+    num_tokens: int = 2000,
+    strategy: MiningStrategy | None = None,
+    tokenizer_loader: Callable[[str], Any] = default_tokenizer_loader,
+    max_misaligned_rate: float = 0.05,
+    refine_rounds: int = 3,
+    simulation_words: int = 200_000,
+) -> MinedVocabulary:
+    """Mine up to `num_tokens` new Bengali pieces for `base_model_id` from `corpus`.
+
+    `strategy=None` picks the family default (`direct_add`).
+    """
+    if not MIN_TOKENS <= num_tokens <= MAX_TOKENS:
+        msg = f"num_tokens must be between {MIN_TOKENS} and {MAX_TOKENS}, got {num_tokens}"
+        raise ValueError(msg)
+
+    tokenizer = tokenizer_loader(base_model_id)
+    family = detect_tokenizer_family(tokenizer)
+    check_supported_family(family)
+    chosen: MiningStrategy = strategy or default_strategy_for(family)
+    base = backend_of(tokenizer)
+
+    lines = load_corpus_lines(corpus)
+    words = count_bengali_words(lines)
+    if not words:
+        msg = f"Corpus contains no Bengali words: {corpus}"
+        raise ValueError(msg)
+
+    merges: list[tuple[str, str]] = []
+    if chosen == "direct_add":
+        tokens, skipped = _mine_direct_add(
+            base=base,
+            family=family,
+            words=words,
+            num_tokens=num_tokens,
+            max_misaligned_rate=max_misaligned_rate,
+            refine_rounds=refine_rounds,
+            simulation_words=simulation_words,
+        )
+    elif family == "byte_level_bpe":
+        tokens, merges, skipped = _mine_continued_bpe_bytelevel(
+            base=base, lines=lines, num_tokens=num_tokens
+        )
+    else:
+        tokens, skipped = _mine_continued_bpe_sentencepiece(
+            base=base, words=words, num_tokens=num_tokens
+        )
+
+    return MinedVocabulary(
+        base_model_id=base_model_id,
+        tokenizer_family=family,
+        strategy=chosen,
+        requested_tokens=num_tokens,
+        actual_tokens=len(tokens),
+        tokens=tokens,
+        merges=merges,
+        skipped_existing_count=skipped,
+    )
+
+
+def save_mined_vocabulary(vocab: MinedVocabulary, output: Path) -> None:
+    """Write a MinedVocabulary as indented UTF-8 JSON."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(vocab.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+
+def load_mined_vocabulary(path: Path) -> MinedVocabulary:
+    """Read a MinedVocabulary JSON file written by `save_mined_vocabulary`."""
+    if not path.is_file():
+        msg = f"Mined vocabulary file does not exist: {path}"
+        raise ValueError(msg)
+    return MinedVocabulary.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+__all__ = [
+    "WORDPIECE_REJECTION",
+    "backend_of",
+    "bytelevel_to_text",
+    "check_supported_family",
+    "count_bengali_words",
+    "default_strategy_for",
+    "is_bengali_piece",
+    "is_boundary_aligned",
+    "load_corpus_lines",
+    "load_mined_vocabulary",
+    "mine_bengali_vocab",
+    "save_mined_vocabulary",
+    "text_to_bytelevel",
+]

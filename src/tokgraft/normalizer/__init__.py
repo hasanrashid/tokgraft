@@ -2,4 +2,6 @@
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from tokgraft.normalizer.bengali import build_hf_normalizer, normalize_bengali
+
+__all__ = ["build_hf_normalizer", "normalize_bengali"]
