@@ -32,8 +32,12 @@ BENGALI_CONSONANT_PATTERN = r"[\u0995-\u09B9\u09DC-\u09DF\u09F0\u09F1]\u09BC?"
 
 # Full 2+ consonant clusters joined by Hasanta (্, U+09CD) with optional ZWJ (U+200D, e.g. র‍্য).
 # Excludes ZWNJ (U+200C), which intentionally breaks conjunct ligatures.
+# Khanda-Ta (ৎ, U+09CE) is allowed only as the last letter, e.g. র্ৎ in ভর্ৎসনা.
+BENGALI_JOIN_PATTERN = r"\u200D?\u09CD\u200D?"
 BENGALI_CONJUNCT_RE = re.compile(
-    rf"{BENGALI_CONSONANT_PATTERN}(?:\u200D?\u09CD\u200D?{BENGALI_CONSONANT_PATTERN})+"
+    rf"{BENGALI_CONSONANT_PATTERN}"
+    rf"(?:(?:{BENGALI_JOIN_PATTERN}{BENGALI_CONSONANT_PATTERN})+(?:{BENGALI_JOIN_PATTERN}\u09CE)?"
+    rf"|{BENGALI_JOIN_PATTERN}\u09CE)"
 )
 
 # SentencePiece raw hex byte token format, e.g. "<0xE0>"

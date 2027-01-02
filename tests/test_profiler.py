@@ -235,6 +235,23 @@ def test_find_bengali_conjunct_spans_handles_3_consonants_nukta_and_joiners() ->
     assert find_bengali_conjunct_spans("ক্\u200cষ বাক্") == []
 
 
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        ("ভর্ৎসনা", ["র্ৎ"]),
+        # A longer cluster may also end in ৎ
+        ("ক্র্ৎ", ["ক্র্ৎ"]),
+        # No hasanta, so no conjunct
+        ("সৎ", []),
+        ("উৎস", []),
+    ],
+)
+def test_find_bengali_conjunct_spans_allows_khanda_ta_only_as_last_letter(
+    word: str, expected: list[str]
+) -> None:
+    assert [word[s:e] for s, e in find_bengali_conjunct_spans(word)] == expected
+
+
 def test_cir_detects_split_3_consonant_cluster_and_partial_utf8_byte_overlap() -> None:
     # Case A: "ন্ত্র" (0..5) split into ["ন্ত" (0..3), "্র" (3..5)] must score 0 intact!
     spans_3c = find_bengali_conjunct_spans("ন্ত্র")
