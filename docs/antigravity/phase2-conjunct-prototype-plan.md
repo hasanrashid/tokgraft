@@ -1,6 +1,6 @@
 # Phase 2 conjunct prototype: plan (awaiting approval)
 
-Author: Claude, 2027-01-02. Status: **waiting for Hasan's approval. No code written yet.**
+Author: Claude, 2027-01-02. Status: **approved by Hasan on 2027-01-02 (Qwen only). Results: [phase2-conjunct-findings.md](phase2-conjunct-findings.md).**
 
 ## Goal
 Test, with real tokenizers, the two High findings in [`reviews/phase1.md`](../../reviews/phase1.md) before the Phase 2 design is fixed:
