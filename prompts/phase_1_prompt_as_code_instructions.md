@@ -1,7 +1,7 @@
 # Coding Instructions: `tokgraft` — Phase 1 (Cross-Model Bengali Profiler)
 
 > **How to read Claude's suggestions**
-> - The original prompt text is unchanged. Blocks marked **CLAUDE SUGGESTION** (S1 to S9) are proposals from [`reviews/phase1.md`](../reviews/phase1.md).
+> - The original prompt text is unchanged, except where an accepted suggestion (S2, S4, S7) has been folded into it. Blocks marked **CLAUDE SUGGESTION** (S1 to S9) are proposals from [`reviews/phase1.md`](../reviews/phase1.md).
 > - To accept one, change `[ ]` to `[x]`.
 > - **Coding agents:** build only the suggestions marked `[x]`. Ignore the others. If an accepted suggestion disagrees with the original text, follow the suggestion.
 > - The note marked S10, at the end, is information for Phase 2. Do not build it.
@@ -91,6 +91,7 @@ Define strict Pydantic v2 models inheriting from `TokgraftBaseModel`:
    * `overall_bpt: float` (pooled across slices: `sum(total_utf8_bytes) / sum(total_tokens)`)
    * `overall_byte_fallback_rate: float` (pooled across slices: `sum(fallback_tokens) / sum(total_tokens) * 100.0`)
    * `overall_cir: float` (pooled across slices: `sum(intact_conjuncts) / sum(conjunct_count) * 100.0`, or `100.0` if total conjuncts is `0`)
+   * `notes: list[str]` (empty by default; caveats about the scores)
 3. `AuditSummary`:
    * `reports: list[ModelAuditReport]`
    * `skipped_models: dict[str, str]` (maps `model_id` -> clear reason for skipping, e.g., gated repo auth error)
@@ -106,22 +107,28 @@ Implement a clean, modular profiler with the following exact rules:
      2. `"sentencepiece"` if `model.type == "Unigram"`, or decoder contains `"ByteFallback"`, or vocabulary contains hex byte tags (`<0xE0>`), or `vocab_file` ends with `.model`.
      3. `"byte_level_bpe"` if `model.type == "BPE"` and `"ByteLevel"` appears in `pre_tokenizer` or `decoder`.
      4. `"unknown"` otherwise.
-   * If a gated model (e.g., Llama-3 or Gemma) raises an authentication/401/403/`GatedRepoError` because `HF_TOKEN` is missing, catch it gracefully, record it in `skipped_models` with an actionable message (`"Requires Hugging Face login / HF_TOKEN"`), and continue profiling remaining models.
+   * If a model fails to load, classify the error by exception type only, never by message text. Look through the whole chain of wrapped errors, in this order:
+     1. `GatedRepoError` or `LocalTokenNotFoundError`: record it in `skipped_models` with `"Requires Hugging Face login / HF_TOKEN"`.
+     2. `RepositoryNotFoundError`: record it with `"Model not found, or private. Check the ID"`.
+     3. Any other `HfHubHTTPError` with status 401 or 403 (for example an expired token): same as 1. `DisabledRepoError` and `EgressLimitError` do not count, because logging in does not fix them.
+     4. Anything else: raise `ModelLoadError`, naming the model and the original error. The CLI prints it on one line and exits with code 1.
+   * Skip reasons end with the first line of the original error in brackets (plus the next line if the first ends with `:`). After a skip, continue with the remaining models.
 
    > **CLAUDE SUGGESTION S1: list the `Metaspace` rule** `[ ]` Accept
    >
-   > The code already does this ([engine.py lines 155-163](../src/tokgraft/profiler/engine.py#L155-L163)), but rule 2 above does not say it. Add to rule 2: a tokenizer is also `"sentencepiece"` if its pre-tokenizer or decoder uses `Metaspace` (it writes spaces as `▁`).
+   > The code already does this ([engine.py lines 185-193](../src/tokgraft/profiler/engine.py#L185-L193)), but rule 2 above does not say it. Add to rule 2: a tokenizer is also `"sentencepiece"` if its pre-tokenizer or decoder uses `Metaspace` (it writes spaces as `▁`).
 
 
-   > **CLAUDE SUGGESTION S2: show the real error when a model fails to load** `[ ]` Accept
+   > **CLAUDE SUGGESTION S2: show the real error when a model fails to load** `[x]` Accepted 2027-01-02, built
    >
-   > - **Problem:** [engine.py lines 449-484](../src/tokgraft/profiler/engine.py#L449-L484) treats any 401, or the text "403" anywhere, as "login required".
+   > - **Problem:** the old error check treated any 401, or the text "403" anywhere, as "login required".
    > - **Example:** you type `Qwen/Qwen2.5-1.5Bx` by mistake. You are told to log in, not that the name is wrong.
    > - **Change:** check in this order, including errors wrapped inside other errors:
-   >   1. `GatedRepoError`, `LocalTokenNotFoundError` or HTTP 403: skip the model with "Requires Hugging Face login / HF_TOKEN".
+   >   1. `GatedRepoError` or `LocalTokenNotFoundError`: skip the model with "Requires Hugging Face login / HF_TOKEN".
    >   2. `RepositoryNotFoundError`: skip it with "Model not found, or private. Check the ID".
-   >   3. Anything else: stop with one line naming the model and the original error. Exit code 1.
-   > - **Tests:** [test_profiler.py lines 465-524](../tests/test_profiler.py#L465-L524) fake these errors with plain `OSError` text. Update them to raise the real error types.
+   >   3. Any other 401 or 403 from Hugging Face, such as an expired token: same as 1. (Added when this was accepted.)
+   >   4. Anything else: stop with one line naming the model and the original error. Exit code 1.
+   > - **Tests:** two tests faked these errors with plain `OSError` text. They now raise the real error types.
 
 2. **Input Validation & Deterministic Slice Order:**
    * Load `.txt` files from `--benchmarks-dir` in canonical order (`formal`, `literary`, `colloquial` first if present, followed by any additional `.txt` files sorted alphabetically).
@@ -138,7 +145,8 @@ Implement a clean, modular profiler with the following exact rules:
    * **Conjunct Integrity Rate (CIR):**
      * Match full 2+ consonant Bengali conjunct clusters (including NFC dotted/nukta consonants and `ZWJ` *র‍্য*, while excluding `ZWNJ`-separated letters):
        * `CONSONANT = r"[\u0995-\u09B9\u09DC-\u09DF\u09F0\u09F1]\u09BC?"`
-       * `CONJUNCT_RE = rf"{CONSONANT}(?:\u200D?\u09CD\u200D?{CONSONANT})+"`
+       * `JOIN = r"\u200D?\u09CD\u200D?"`
+       * `CONJUNCT_RE = rf"{CONSONANT}(?:(?:{JOIN}{CONSONANT})+(?:{JOIN}\u09CE)?|{JOIN}\u09CE)"` (`ৎ` only as the last letter, as in `ভর্ৎসনা`)
      * Tokenize with `return_offsets_mapping=True, add_special_tokens=False`.
      * A conjunct at character span `(c_start, c_end)` is **intact** if and only if:
        1. **Exactly one** non-empty token (`t_end > t_start`) overlaps `(c_start, c_end)` (`t_end > c_start and t_start < c_end`),
@@ -148,7 +156,7 @@ Implement a clean, modular profiler with the following exact rules:
 
 > **CLAUDE SUGGESTION S3: add Bengali-only scores** `[ ]` Accept
 >
-> - **Problem:** the two rules above count all text. [`project-overview.md` lines 45-46](../project-overview.md#L45-L46) count only Bengali. The code follows this prompt ([engine.py lines 311](../src/tokgraft/profiler/engine.py#L311) and [353](../src/tokgraft/profiler/engine.py#L353)).
+> - **Problem:** the two rules above count all text. [`project-overview.md` lines 45-46](../project-overview.md#L45-L46) count only Bengali. The code follows this prompt ([engine.py lines 341](../src/tokgraft/profiler/engine.py#L341) and [383](../src/tokgraft/profiler/engine.py#L383)).
 > - **Example:** in `ক্ষ।`, the full stop `।` is not in the Bengali range (it is U+0964). Today its 3 bytes are still counted.
 > - **Change:** keep the current scores and add two:
 >   - `bengali_bytes_per_token` = bytes of Bengali characters / tokens that contain at least one Bengali character.
@@ -156,10 +164,10 @@ Implement a clean, modular profiler with the following exact rules:
 > - Store the four counts behind them in `SliceMetrics` (`bengali_bytes`, `bengali_tokens`, `bengali_chars`, `bengali_fallback_chars`), so overall scores are pooled from counts. Show both scores in the CLI table.
 
 
-> **CLAUDE SUGGESTION S4: count conjuncts that end in `ৎ`** `[ ]` Accept
+> **CLAUDE SUGGESTION S4: count conjuncts that end in `ৎ`** `[x]` Accepted 2027-01-02, built
 >
-> - **Problem:** `ৎ` (U+09CE) is not in the consonant list ([engine.py line 29](../src/tokgraft/profiler/engine.py#L29)).
-> - **Example:** `ভর্ৎসনা` finds no conjunct today. It should find `র্ৎ`.
+> - **Problem:** `ৎ` (U+09CE) was not in the consonant list.
+> - **Example:** `ভর্ৎসনা` found no conjunct before. It now finds `র্ৎ`.
 > - **Change:** allow `ৎ` only as the last letter of a conjunct:
 >   - `JOIN = r"\u200D?\u09CD\u200D?"`
 >   - `CONJUNCT_RE = rf"{CONSONANT}(?:(?:{JOIN}{CONSONANT})+(?:{JOIN}\u09CE)?|{JOIN}\u09CE)"`
@@ -185,6 +193,7 @@ Implement the `profile` command on the `tokgraft` `typer` app:
   * `--output` / `-o`: Optional path to save the `AuditSummary` as formatted JSON (default: `phase1_audit.json`).
 * **Output:**
   * Render a clean `rich` table comparing each model's family, vocab size, Overall Fertility, BPT, Byte-Fallback %, and CIR side by side.
+  * Print each report's `notes` under the table. For `csebuetnlp/banglabert`: `"BanglaBERT measured without its own text cleanup step"`.
   * Print any skipped models clearly below the table.
   * Save the full per-slice and overall JSON report to `--output`.
 
@@ -196,10 +205,10 @@ Implement the `profile` command on the `tokgraft` `typer` app:
 > - Run the baseline once with `HF_TOKEN` on all planned families: `Qwen/Qwen2.5-1.5B`, `Qwen/Qwen3-0.6B`, `meta-llama/Meta-Llama-3-8B`, `google/gemma-2-2b`, `google/gemma-3-1b-it`, `csebuetnlp/banglabert`.
 
 
-> **CLAUDE SUGGESTION S7: label the BanglaBERT result** `[ ]` Accept
+> **CLAUDE SUGGESTION S7: label the BanglaBERT result** `[x]` Accepted 2027-01-02, built
 >
 > - **Problem:** the [BanglaBERT model card](https://huggingface.co/csebuetnlp/banglabert) says text must be cleaned with its own tool before tokenizing. The profiler does not do this.
-> - **Change:** print under the table: "BanglaBERT measured without its own text cleanup step". This keeps text cleanup out of Phase 1.
+> - **Change:** print under the table: "BanglaBERT measured without its own text cleanup step". This keeps text cleanup out of Phase 1. The note is also saved in the JSON report.
 
 
 ### D. Starter Benchmark Slices (`benchmarks/`)
@@ -225,7 +234,7 @@ Write `pytest` unit tests that run **offline** (using lightweight mocks/fakes wh
 > **CLAUDE SUGGESTION S9: add tests for the accepted changes** `[ ]` Accept
 >
 > - One test for each accepted suggestion above. For example, `ভর্ৎসনা` must return `র্ৎ`.
-> - One test with a small real tokenizer built with the `tokenizers` library. Today every test uses made-up token positions ([test_profiler.py lines 51-108](../tests/test_profiler.py#L51-L108)).
+> - One test with a small real tokenizer built with the `tokenizers` library. Today every test uses made-up token positions ([test_profiler.py lines 74-131](../tests/test_profiler.py#L74-L131)).
 
 
 ---

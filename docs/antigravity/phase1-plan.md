@@ -1,6 +1,6 @@
 # Phase 1 plan: ship the profiler and fix findings 6, 7 and 8
 
-**Status:** waiting for Hasan's approval. No code has been changed.
+**Status:** approved by Hasan on 2027-01-02 and built. See the [walkthrough](phase1-walkthrough.md).
 
 ## Goal
 
