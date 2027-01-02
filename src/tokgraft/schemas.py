@@ -32,6 +32,13 @@ class SliceMetrics(TokgraftBaseModel):
     conjunct_count: int = Field(ge=0)
     intact_conjuncts: int = Field(ge=0)
     conjunct_integrity_rate: float = Field(ge=0.0, le=100.0)
+    # Bengali-only counts and scores. "Bengali" means code points U+0980..U+09FF.
+    bengali_bytes: int = Field(ge=0)
+    bengali_tokens: int = Field(ge=0)
+    bengali_chars: int = Field(ge=0)
+    bengali_fallback_chars: int = Field(ge=0)
+    bengali_bytes_per_token: float = Field(ge=0.0)
+    bengali_byte_fallback_rate: float = Field(ge=0.0, le=100.0)
 
     @model_validator(mode="after")
     def _validate_counts_and_rates(self) -> SliceMetrics:
@@ -43,6 +50,15 @@ class SliceMetrics(TokgraftBaseModel):
             raise ValueError(msg)
         if self.conjunct_count == 0 and self.conjunct_integrity_rate != 100.0:
             msg = "conjunct_integrity_rate must be 100.0 when conjunct_count == 0"
+            raise ValueError(msg)
+        if self.bengali_fallback_chars > self.bengali_chars:
+            msg = "bengali_fallback_chars cannot exceed bengali_chars"
+            raise ValueError(msg)
+        if self.bengali_tokens > self.total_tokens:
+            msg = "bengali_tokens cannot exceed total_tokens"
+            raise ValueError(msg)
+        if self.bengali_bytes > self.total_utf8_bytes:
+            msg = "bengali_bytes cannot exceed total_utf8_bytes"
             raise ValueError(msg)
         return self
 
@@ -58,12 +74,29 @@ class ModelAuditReport(TokgraftBaseModel):
     overall_bpt: float = Field(gt=0.0)
     overall_byte_fallback_rate: float = Field(ge=0.0, le=100.0)
     overall_cir: float = Field(ge=0.0, le=100.0)
+    overall_bengali_bpt: float = Field(ge=0.0)
+    overall_bengali_byte_fallback_rate: float = Field(ge=0.0, le=100.0)
+    revision: str | None = Field(
+        description="Hugging Face commit the tokenizer files came from; None if unknown or local."
+    )
     notes: list[str] = Field(default_factory=list)
+
+
+class RunEnvironment(TokgraftBaseModel):
+    """Library versions and time of an audit run, so a scorecard can be reproduced."""
+
+    generated_at: str = Field(min_length=1, description="UTC time, ISO 8601")
+    python: str = Field(min_length=1)
+    packages: dict[str, str] = Field(description="Installed version of each key package")
 
 
 class AuditSummary(TokgraftBaseModel):
     """Top-level Phase 1 cross-model audit output including skipped gated models."""
 
+    environment: RunEnvironment
+    benchmark_files: dict[str, str] = Field(
+        description="Benchmark file name -> SHA-256 of its bytes"
+    )
     reports: list[ModelAuditReport] = Field(default_factory=list)
     skipped_models: dict[str, str] = Field(default_factory=dict)
 
@@ -71,6 +104,7 @@ class AuditSummary(TokgraftBaseModel):
 __all__ = [
     "AuditSummary",
     "ModelAuditReport",
+    "RunEnvironment",
     "SliceMetrics",
     "TokgraftBaseModel",
     "TokenizerFamily",

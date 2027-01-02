@@ -50,27 +50,35 @@ def _render_audit_summary(summary: AuditSummary) -> None:
         show_header=True,
         header_style="bold cyan",
     )
-    table.add_column("Model", style="bold", overflow="fold")
-    table.add_column("Family", overflow="fold")
-    table.add_column("Vocab", justify="right", no_wrap=True)
+    table.add_column("Model", style="bold", overflow="fold", min_width=10)
+    table.add_column("Family", overflow="fold", min_width=6)
     table.add_column("Fertility", justify="right", no_wrap=True)
     table.add_column("BPT", justify="right", no_wrap=True)
-    table.add_column("Byte-FB %", justify="right", no_wrap=True)
+    table.add_column("FB %", justify="right", no_wrap=True)
+    table.add_column("BN BPT", justify="right", no_wrap=True)
+    table.add_column("BN FB %", justify="right", no_wrap=True)
     table.add_column("CIR %", justify="right", no_wrap=True)
 
     for report in summary.reports:
         table.add_row(
             report.model_id,
             report.tokenizer_family,
-            f"{report.vocab_size:,}",
             f"{report.overall_fertility:.2f}",
             f"{report.overall_bpt:.2f}",
             f"{report.overall_byte_fallback_rate:.2f}%",
+            f"{report.overall_bengali_bpt:.2f}",
+            f"{report.overall_bengali_byte_fallback_rate:.2f}%",
             f"{report.overall_cir:.2f}%",
         )
 
     if summary.reports:
         console.print(table)
+        console.print(
+            "BN = Bengali text only (U+0980..U+09FF). FB %: byte-fallback tokens / all tokens. "
+            "BN BPT: Bengali bytes per token that "
+            "touches Bengali. BN FB %: share of Bengali characters in fallback tokens.",
+            soft_wrap=True,
+        )
         for report in summary.reports:
             for note in report.notes:
                 console.print(f"Note: {escape(note)}", soft_wrap=True)
