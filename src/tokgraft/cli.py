@@ -7,11 +7,12 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
 from tokgraft import __version__
-from tokgraft.profiler.engine import DEFAULT_MODELS, run_audit
+from tokgraft.profiler.engine import DEFAULT_MODELS, ModelLoadError, run_audit
 from tokgraft.schemas import AuditSummary
 
 console = Console()
@@ -78,7 +79,7 @@ def _render_audit_summary(summary: AuditSummary) -> None:
     if summary.skipped_models:
         console.print("\n[bold yellow]Skipped Models:[/bold yellow]")
         for model_id, reason in summary.skipped_models.items():
-            console.print(f"  • [bold]{model_id}[/bold]: {reason}")
+            console.print(f"  • [bold]{escape(model_id)}[/bold]: {escape(reason)}")
 
 
 @app.callback()
@@ -133,7 +134,10 @@ def profile_cmd(
     try:
         summary = run_audit(models=target_models, benchmarks_dir=benchmarks_dir)
     except ValueError as exc:
-        console.print(f"[bold red]Validation error:[/bold red] {exc}")
+        console.print(f"[bold red]Validation error:[/bold red] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+    except ModelLoadError as exc:
+        console.print(f"[bold red]Error:[/bold red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
 
     _render_audit_summary(summary)

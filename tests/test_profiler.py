@@ -7,9 +7,17 @@ import sys
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from huggingface_hub.errors import (
+    DisabledRepoError,
+    GatedRepoError,
+    HfHubHTTPError,
+    LocalTokenNotFoundError,
+    RepositoryNotFoundError,
+)
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
@@ -17,6 +25,8 @@ import tokgraft.cli as cli_module
 from tokgraft.cli import app
 from tokgraft.profiler.engine import (
     GATED_AUTH_REASON,
+    MODEL_NOT_FOUND_REASON,
+    ModelLoadError,
     TokenizerLike,
     count_intact_conjuncts,
     detect_tokenizer_family,
@@ -36,6 +46,19 @@ from tokgraft.schemas import (
 )
 
 runner = CliRunner()
+
+
+def hub_error(cls: type[HfHubHTTPError], status: int, message: str) -> HfHubHTTPError:
+    """Build a real huggingface_hub error without any network access."""
+    response: Any = SimpleNamespace(status_code=status, headers={}, request=None)
+    return cls(message, response=response)
+
+
+def wrap_in_oserror(message: str, original: BaseException) -> OSError:
+    """Wrap an error in OSError the way transformers does (`raise OSError(...) from e`)."""
+    wrapper = OSError(message)
+    wrapper.__cause__ = original
+    return wrapper
 
 
 class FakeBackendTokenizer:
@@ -473,11 +496,10 @@ def test_gated_model_auth_errors_caught_into_skipped_models(tmp_path: Path) -> N
 
     def fake_loader(model_id: str) -> TokenizerLike:
         if "llama" in model_id.lower() or "gemma" in model_id.lower():
-            msg = (
-                f"You are trying to access a gated repo ({model_id}). "
-                "401 Client Error: Cannot access gated repo."
+            raise wrap_in_oserror(
+                "You are trying to access a gated repo.\nMake sure to have access to it.",
+                hub_error(GatedRepoError, 401, "Cannot access gated repo"),
             )
-            raise OSError(msg)
         return good_tok
 
     summary = run_audit(
@@ -496,6 +518,101 @@ def test_gated_model_auth_errors_caught_into_skipped_models(tmp_path: Path) -> N
     }
     for reason in summary.skipped_models.values():
         assert "HF_TOKEN" in reason
+
+
+def _audit_with_load_error(tmp_path: Path, error: Exception) -> AuditSummary:
+    (tmp_path / "formal.txt").write_text("বাংলা শিক্ষা।", encoding="utf-8")
+
+    def failing_loader(model_id: str) -> TokenizerLike:
+        raise error
+
+    return run_audit(
+        models=["some/model"], benchmarks_dir=tmp_path, tokenizer_loader=failing_loader
+    )
+
+
+@pytest.mark.parametrize(
+    ("original", "expected_reason"),
+    [
+        (hub_error(GatedRepoError, 401, "gated"), GATED_AUTH_REASON),
+        (LocalTokenNotFoundError("no token"), GATED_AUTH_REASON),
+        (hub_error(RepositoryNotFoundError, 401, "no repo"), MODEL_NOT_FOUND_REASON),
+        (hub_error(RepositoryNotFoundError, 404, "no repo"), MODEL_NOT_FOUND_REASON),
+        (hub_error(HfHubHTTPError, 401, "expired token"), GATED_AUTH_REASON),
+        (hub_error(HfHubHTTPError, 403, "forbidden"), GATED_AUTH_REASON),
+    ],
+)
+def test_load_errors_are_skipped_by_type_with_original_message(
+    tmp_path: Path, original: Exception, expected_reason: str
+) -> None:
+    error = wrap_in_oserror("\nFirst line from transformers\nSecond line", original)
+    summary = _audit_with_load_error(tmp_path, error)
+    assert summary.reports == []
+    assert summary.skipped_models == {
+        "some/model": f"{expected_reason} (First line from transformers)"
+    }
+
+
+def test_skip_reason_keeps_detail_after_introductory_line(tmp_path: Path) -> None:
+    error = wrap_in_oserror(
+        "Connection error when loading some/model:\n401 Unauthorized",
+        hub_error(HfHubHTTPError, 401, "401 Unauthorized"),
+    )
+    reason = _audit_with_load_error(tmp_path, error).skipped_models["some/model"]
+    assert reason.endswith("(Connection error when loading some/model: 401 Unauthorized)")
+
+
+def test_gated_error_wins_over_not_found_anywhere_in_chain(tmp_path: Path) -> None:
+    not_found = hub_error(RepositoryNotFoundError, 404, "no repo")
+    not_found.__context__ = hub_error(GatedRepoError, 403, "gated")
+    summary = _audit_with_load_error(tmp_path, wrap_in_oserror("outer", not_found))
+    assert summary.skipped_models["some/model"].startswith(GATED_AUTH_REASON)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Text that looks like a login problem must not be mistaken for one.
+        PermissionError("Permission denied: 'C:/cache/4031f'"),
+        OSError("401 gated repo, set hf_token"),
+        wrap_in_oserror("outer", hub_error(HfHubHTTPError, 500, "server error")),
+        wrap_in_oserror("outer", hub_error(DisabledRepoError, 403, "disabled")),
+        ValueError("bad tokenizer file"),
+    ],
+)
+def test_other_load_errors_stop_the_audit(tmp_path: Path, error: Exception) -> None:
+    with pytest.raises(ModelLoadError) as caught:
+        _audit_with_load_error(tmp_path, error)
+    assert "some/model" in str(caught.value)
+    assert str(error) in str(caught.value)
+    assert caught.value.__cause__ is error
+
+
+def test_error_chain_with_a_cycle_terminates(tmp_path: Path) -> None:
+    first, second = OSError("first"), OSError("second")
+    first.__cause__, second.__cause__ = second, first
+    with pytest.raises(ModelLoadError, match="first"):
+        _audit_with_load_error(tmp_path, first)
+
+
+def test_cli_prints_one_line_and_exits_1_on_load_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_run_audit(*, models: list[str], benchmarks_dir: Path) -> AuditSummary:
+        original = PermissionError("Permission denied: '[/bold]/a/rather/long/cache/path/4031f'")
+        raise ModelLoadError(models[0], original) from original
+
+    monkeypatch.setattr(cli_module, "run_audit", fake_run_audit)
+    out_json = tmp_path / "audit.json"
+    result = runner.invoke(
+        app, ["profile", "-m", "some/model", "-o", str(out_json)], env={"COLUMNS": "60"}
+    )
+    assert result.exit_code == 1
+    assert result.stdout.splitlines() == [
+        "Error: Could not load 'some/model': PermissionError: "
+        "Permission denied: '[/bold]/a/rather/long/cache/path/4031f'"
+    ]
+    assert not out_json.exists()
 
 
 def test_cli_profile_end_to_end_offline_and_no_torch_imported(
@@ -517,7 +634,12 @@ def test_cli_profile_end_to_end_offline_and_no_torch_imported(
             models=models,
             benchmarks_dir=benchmarks_dir,
             tokenizer_loader=lambda m: (
-                (_ for _ in ()).throw(OSError("403 gated repo"))
+                (_ for _ in ()).throw(
+                    wrap_in_oserror(
+                        "You are trying to access a gated repo.",
+                        hub_error(GatedRepoError, 403, "Cannot access gated repo"),
+                    )
+                )
                 if "gemma" in m
                 else fake_tok
             ),

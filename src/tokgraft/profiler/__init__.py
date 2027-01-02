@@ -5,6 +5,8 @@ from __future__ import annotations
 from tokgraft.profiler.engine import (
     DEFAULT_MODELS,
     GATED_AUTH_REASON,
+    MODEL_NOT_FOUND_REASON,
+    ModelLoadError,
     TokenizerLike,
     TokenizerLoader,
     count_intact_conjuncts,
@@ -21,6 +23,8 @@ from tokgraft.profiler.engine import (
 __all__ = [
     "DEFAULT_MODELS",
     "GATED_AUTH_REASON",
+    "MODEL_NOT_FOUND_REASON",
+    "ModelLoadError",
     "TokenizerLike",
     "TokenizerLoader",
     "count_intact_conjuncts",

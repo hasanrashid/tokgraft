@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
+from huggingface_hub import errors as hf_errors
 from huggingface_hub.errors import (
     GatedRepoError,
     HfHubHTTPError,
     LocalTokenNotFoundError,
+    RepositoryNotFoundError,
 )
 from transformers import AutoTokenizer
 
@@ -46,6 +48,25 @@ DEFAULT_MODELS: tuple[str, ...] = (
 )
 
 GATED_AUTH_REASON = "Requires Hugging Face login / HF_TOKEN"
+MODEL_NOT_FOUND_REASON = "Model not found, or private. Check the ID"
+
+# Hub errors that can carry a 401/403 status but that logging in would not fix.
+# Looked up by name because older huggingface_hub releases lack some of them.
+_NOT_LOGIN_ERRORS: tuple[type[BaseException], ...] = tuple(
+    getattr(hf_errors, name)
+    for name in ("DisabledRepoError", "EgressLimitError")
+    if hasattr(hf_errors, name)
+)
+
+
+class ModelLoadError(RuntimeError):
+    """A tokenizer failed to load for a reason that is not a login or model ID problem."""
+
+    def __init__(self, model_id: str, original: BaseException) -> None:
+        self.model_id = model_id
+        super().__init__(
+            f"Could not load '{model_id}': {type(original).__name__}: {_error_headline(original)}"
+        )
 
 
 class TokenizerLike(Protocol):
@@ -446,42 +467,49 @@ def profile_model(
     )
 
 
-def _is_gated_or_auth_error(exc: BaseException, _visited: set[int] | None = None) -> bool:
-    """Detect Hugging Face Hub authentication / gated repository errors cleanly."""
-    seen = _visited if _visited is not None else set()
-    if id(exc) in seen:
-        return False
-    seen.add(id(exc))
+def _error_headline(exc: BaseException) -> str:
+    """Return the first non-empty line of an error, or its type name if it has no text.
 
-    if isinstance(exc, (GatedRepoError, LocalTokenNotFoundError)):
-        return True
+    A line ending in ":" only introduces the next one (transformers does this), so both are kept.
+    """
+    lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+    if not lines:
+        return type(exc).__name__
+    if lines[0].endswith(":") and len(lines) > 1:
+        return f"{lines[0]} {lines[1]}"
+    return lines[0]
 
-    if isinstance(exc, HfHubHTTPError):
-        status_code = getattr(exc.response, "status_code", None)
-        if status_code in (401, 403):
-            return True
 
-    if isinstance(exc, (OSError, PermissionError)):
-        lower_msg = str(exc).lower()
-        auth_markers = (
-            "gated repo",
-            "cannot access gated",
-            "401",
-            "403",
-            "restricted",
-            "authenticated",
-            "hf_token",
-            "access to model",
-        )
-        if any(marker in lower_msg for marker in auth_markers):
-            return True
+def _iter_error_chain(exc: BaseException) -> Iterator[BaseException]:
+    """Yield an error and every error wrapped inside it, each once, even if they form a cycle."""
+    seen: set[int] = set()
+    pending: list[BaseException | None] = [exc]
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        yield current
+        pending.extend((current.__context__, current.__cause__))
 
-    if exc.__cause__ is not None and _is_gated_or_auth_error(exc.__cause__, seen):
-        return True
-    if exc.__context__ is not None and _is_gated_or_auth_error(exc.__context__, seen):
-        return True
 
-    return False
+def _skip_reason(exc: BaseException) -> str | None:
+    """Return why a model should be skipped, or None if the error must stop the audit.
+
+    Uses error types only, never message text. GatedRepoError is a subtype of
+    RepositoryNotFoundError, so it is looked for first.
+    """
+    chain = list(_iter_error_chain(exc))
+
+    if any(isinstance(err, (GatedRepoError, LocalTokenNotFoundError)) for err in chain):
+        return GATED_AUTH_REASON
+    if any(isinstance(err, RepositoryNotFoundError) for err in chain):
+        return MODEL_NOT_FOUND_REASON
+    for err in chain:
+        if isinstance(err, HfHubHTTPError) and not isinstance(err, _NOT_LOGIN_ERRORS):
+            if getattr(err.response, "status_code", None) in (401, 403):
+                return GATED_AUTH_REASON
+    return None
 
 
 def run_audit(
@@ -503,10 +531,11 @@ def run_audit(
         try:
             tokenizer = tokenizer_loader(model_id)
         except Exception as exc:
-            if _is_gated_or_auth_error(exc):
-                skipped_models[model_id] = GATED_AUTH_REASON
-                continue
-            raise
+            reason = _skip_reason(exc)
+            if reason is None:
+                raise ModelLoadError(model_id, exc) from exc
+            skipped_models[model_id] = f"{reason} ({_error_headline(exc)})"
+            continue
 
         report = profile_model(
             model_id=model_id,
@@ -524,6 +553,8 @@ __all__ = [
     "CANONICAL_SLICE_ORDER",
     "DEFAULT_MODELS",
     "GATED_AUTH_REASON",
+    "MODEL_NOT_FOUND_REASON",
+    "ModelLoadError",
     "SENTENCEPIECE_HEX_BYTE_RE",
     "TokenizerLike",
     "TokenizerLoader",
