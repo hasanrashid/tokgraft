@@ -111,8 +111,8 @@ MiningStrategy = Literal["continued_bpe", "direct_add"]
 class MinedToken(TokgraftBaseModel):
     """One mined Bengali piece, stored in normalized (NFC) form.
 
-    `score` is the corpus frequency for `direct_add` and the merge rank (lower means
-    learned earlier) for `continued_bpe`.
+    `score` is the estimated number of tokens the piece saves on the corpus for
+    `direct_add`, and the merge rank (lower means learned earlier) for `continued_bpe`.
     """
 
     text: str = Field(min_length=1)

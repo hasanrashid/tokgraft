@@ -31,6 +31,9 @@ from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers, trainers
 from tokgraft.normalizer import normalize_bengali
 from tokgraft.profiler.engine import (
     BENGALI_CHAR_RE,
+    BENGALI_CONJUNCT_RE,
+    BENGALI_CONSONANT_PATTERN,
+    BENGALI_JOIN_PATTERN,
     default_tokenizer_loader,
     detect_tokenizer_family,
 )
@@ -51,6 +54,13 @@ ZWNJ = "\u200c"
 
 # A Bengali "word": a run of Bengali-block characters and joiners.
 BENGALI_WORD_RE = re.compile(r"[\u0980-\u09ff\u200c\u200d]+")
+
+# An orthographic syllable: consonant cluster (with optional final ৎ), then an optional
+# vowel sign and an optional chandrabindu/anusvara/visarga. Examples: `ক্ষে`, `স্বা`, `বাং`.
+SYLLABLE_RE = re.compile(
+    rf"{BENGALI_CONSONANT_PATTERN}(?:{BENGALI_JOIN_PATTERN}{BENGALI_CONSONANT_PATTERN})*"
+    rf"(?:{BENGALI_JOIN_PATTERN}\u09ce)?[\u09be-\u09cc\u09d7]?[\u0981-\u0983]?"
+)
 
 # Characters that attach to the character before them. A piece must not start with one,
 # and a match must not end right before one.
@@ -174,7 +184,7 @@ def _byte_decoder() -> dict[str, int]:
             byte_values.append(b)
             code_points.append(256 + extra)
             extra += 1
-    return {chr(cp): b for b, cp in zip(byte_values, code_points)}
+    return {chr(cp): b for b, cp in zip(byte_values, code_points, strict=True)}
 
 
 _BYTE_DECODER = _byte_decoder()
@@ -226,11 +236,26 @@ def _train_char_bpe(words: Counter[str], vocab_size: int) -> Tokenizer:
     return tok
 
 
+def count_conjuncts_and_syllables(words: Counter[str]) -> Counter[str]:
+    """Count conjunct clusters (`ক্ষ`, `ক্ষ্য`) and syllables (`ক্ষে`, `বাং`) in the words.
+
+    The character BPE alone tends to learn whole words and misses bare conjuncts, so these
+    seed the candidate pool (prompt section 7, B3).
+    """
+    counts: Counter[str] = Counter()
+    for word, freq in words.items():
+        spans = {m.span() for m in BENGALI_CONJUNCT_RE.finditer(word)}
+        spans |= {m.span() for m in SYLLABLE_RE.finditer(word) if m.end() - m.start() >= 2}
+        for start, end in spans:
+            counts[word[start:end]] += freq
+    return counts
+
+
 def _piece_frequencies(bpe: Tokenizer, words: Counter[str]) -> Counter[str]:
     items = list(words.items())
     encodings = bpe.encode_batch([w for w, _ in items], add_special_tokens=False)
     freqs: Counter[str] = Counter()
-    for (_, freq), enc in zip(items, encodings):
+    for (_, freq), enc in zip(items, encodings, strict=True):
         for token in enc.tokens:
             freqs[token] += freq
     return freqs
@@ -253,7 +278,8 @@ def _simulate_added_tokens(
 
     For each candidate: tokens saved (shared among the new tokens in a word), and how often
     a match starts or ends inside a letter cluster (for example `লক` matching the start of
-    `লক্ষ্য` and cutting the conjunct `ক্ষ`).
+    `লক্ষ্য` and cutting the conjunct `ক্ষ`). A match that ends before a vowel sign
+    (`ক্ষ` in `শিক্ষা`) keeps the cluster whole and is fine.
     """
     augmented = Tokenizer.from_str(base.to_str())
     start_id = augmented.get_vocab_size(with_added_tokens=True)
@@ -266,7 +292,7 @@ def _simulate_added_tokens(
 
     texts = [" " + w for w, _ in words]
     encodings = augmented.encode_batch(texts, add_special_tokens=False)
-    for (text, (_, freq), base_n, enc) in zip(texts, words, base_counts, encodings):
+    for (text, (_, freq), base_n, enc) in zip(texts, words, base_counts, encodings, strict=True):
         new_positions = [
             (i, tid) for i, tid in enumerate(enc.ids) if tid >= start_id and tid in id_to_text
         ]
@@ -280,7 +306,7 @@ def _simulate_added_tokens(
             occurrences[piece] += freq
             start, end = enc.offsets[i]
             starts_inside = start > 0 and text[start - 1] in (HASANTA, ZWJ)
-            ends_inside = end < len(text) and _is_attaching(text[end])
+            ends_inside = end < len(text) and text[end] in _ATTACHING
             if starts_inside or ends_inside:
                 misaligned[piece] += freq
     return _Simulation(contribution, misaligned, occurrences)
@@ -298,6 +324,8 @@ def _mine_direct_add(
 ) -> tuple[list[MinedToken], int]:
     bpe = _train_char_bpe(words, vocab_size=max(num_tokens * 4, 1000))
     piece_freqs = _piece_frequencies(bpe, words)
+    for piece, freq in count_conjuncts_and_syllables(words).items():
+        piece_freqs[piece] = max(piece_freqs[piece], freq)
     pool_texts = [
         p for p, f in piece_freqs.items()
         if f >= 2 and len(p) >= 2 and is_bengali_piece(p) and is_boundary_aligned(p)
@@ -307,7 +335,7 @@ def _mine_direct_add(
     pool = sorted(
         (
             _Candidate(text=p, frequency=piece_freqs[p], base_tokens=n)
-            for p, n in zip(pool_texts, base_counts)
+            for p, n in zip(pool_texts, base_counts, strict=True)
             if n > 1
         ),
         key=lambda c: (-c.score, c.text),
@@ -380,6 +408,74 @@ def _base_vocab_strings(base: Tokenizer) -> set[str]:
     return set(base.get_vocab(with_added_tokens=True))
 
 
+def append_bytelevel_merges(
+    data: dict[str, Any], merges: Sequence[tuple[str, str]]
+) -> dict[str, int]:
+    """Append byte-level merges (and their merged tokens) to a parsed tokenizer.json.
+
+    Returns {merged byte-level string: new ID}. Existing added tokens are first listed in
+    the model vocab under their current IDs: otherwise `tokenizers` renumbers them to sit
+    right after the grown model vocab (measured: Qwen2.5's `<|endoftext|>` moved from
+    151643 to 151871).
+    """
+    model = data["model"]
+    model_vocab: dict[str, int] = model["vocab"]
+    model_merges: list[Any] = model["merges"]
+    as_lists = bool(model_merges) and isinstance(model_merges[0], list)
+    for entry in data.get("added_tokens", []):
+        model_vocab.setdefault(entry["content"], entry["id"])
+    if sorted(model_vocab.values()) != list(range(len(model_vocab))):
+        msg = "tokenizer.json IDs are not contiguous; refusing to append merges."
+        raise ValueError(msg)
+    next_id = len(model_vocab)
+    added: dict[str, int] = {}
+    for left, right in merges:
+        merged = left + right
+        if merged in model_vocab or left not in model_vocab or right not in model_vocab:
+            continue
+        model_vocab[merged] = next_id
+        added[merged] = next_id
+        next_id += 1
+        model_merges.append([left, right] if as_lists else f"{left} {right}")
+    return added
+
+
+def _prune_unreachable(
+    base: Tokenizer, merges: list[tuple[str, str]], max_rounds: int = 5
+) -> tuple[list[tuple[str, str]], int]:
+    """Drop merges whose token the base tokenizer can never produce, and their dependents.
+
+    Appended merges have the lowest priority, so the base's own merges may cut the text
+    differently and never form the pair. Example (Qwen2.5, benchmarks): `ের` and `িক`
+    were learned but encoding `ের` alone did not give the new token.
+    Returns the kept merges and how many were dropped.
+    """
+    kept = list(merges)
+    dropped = 0
+    for _ in range(max_rounds):
+        data = json.loads(base.to_str())
+        added = append_bytelevel_merges(data, kept)
+        trial = Tokenizer.from_str(json.dumps(data, ensure_ascii=False))
+        bad: set[str] = set()
+        for piece, token_id in added.items():
+            text = bytelevel_to_text(piece)
+            if text is None or trial.encode(text, add_special_tokens=False).ids != [token_id]:
+                bad.add(piece)
+        if not bad:
+            break
+        # Remove bad merges and, transitively, merges that build on them.
+        changed = True
+        while changed:
+            changed = False
+            for left, right in list(kept):
+                if left + right in bad or left in bad or right in bad:
+                    kept.remove((left, right))
+                    bad.add(left + right)
+                    dropped += 1
+                    changed = True
+    return kept, dropped
+
+
 def _mine_continued_bpe_bytelevel(
     *, base: Tokenizer, lines: Sequence[str], num_tokens: int
 ) -> tuple[list[MinedToken], list[tuple[str, str]], int]:
@@ -407,6 +503,9 @@ def _mine_continued_bpe_bytelevel(
         tokens.append(MinedToken(text=text, score=float(rank)))
         if len(tokens) >= num_tokens:
             break
+    kept_merges, _ = _prune_unreachable(base, kept_merges)
+    kept_texts = {bytelevel_to_text(left + right) for left, right in kept_merges}
+    tokens = [t for t in tokens if t.text in kept_texts]
     return tokens, kept_merges, skipped_existing
 
 

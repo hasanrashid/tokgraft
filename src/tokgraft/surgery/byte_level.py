@@ -26,8 +26,8 @@ from typing import Any
 from tokenizers import AddedToken, Tokenizer, normalizers
 from transformers import PreTrainedTokenizerFast
 
-from tokgraft.miner.engine import backend_of, bytelevel_to_text
-from tokgraft.normalizer import build_hf_normalizer
+from tokgraft.miner.engine import append_bytelevel_merges, backend_of, bytelevel_to_text
+from tokgraft.normalizer import build_hf_normalizer, normalize_bengali
 from tokgraft.schemas import MinedVocabulary
 
 FAST_TOKENIZER_CLASS = "PreTrainedTokenizerFast"
@@ -41,11 +41,17 @@ class SurgeryResult:
     new_tokens: dict[str, int] = field(default_factory=dict)  # text -> new ID
     fallback_chars_added: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    in_memory: Any = None  # the edited tokenizer before it is reloaded from disk
 
 
 def assigned_bengali_chars() -> list[str]:
-    """Every assigned code point in the Bengali block U+0980..U+09FF."""
-    return [chr(cp) for cp in range(0x0980, 0x0A00) if unicodedata.name(chr(cp), "")]
+    """Every assigned Bengali code point (U+0980..U+09FF) that survives normalization.
+
+    `ড়` `ঢ়` `য়` (U+09DC, U+09DD, U+09DF) are left out: the normalizer always splits them
+    into letter + nukta, so a token for the one-character form could never be produced.
+    """
+    chars = [chr(cp) for cp in range(0x0980, 0x0A00) if unicodedata.name(chr(cp), "")]
+    return [c for c in chars if normalize_bengali(c) == c]
 
 
 def wrap_normalizer(existing: normalizers.Normalizer | None) -> normalizers.Normalizer:
@@ -63,13 +69,8 @@ def set_fast_tokenizer_class(output_dir: Path) -> None:
     if config_path.is_file():
         config = json.loads(config_path.read_text(encoding="utf-8"))
     config["tokenizer_class"] = FAST_TOKENIZER_CLASS
-    config_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
-def _max_id(tokenizer_json: dict[str, Any]) -> int:
-    vocab_ids = list(tokenizer_json["model"]["vocab"].values())
-    added_ids = [entry["id"] for entry in tokenizer_json.get("added_tokens", [])]
-    return max(vocab_ids + added_ids)
+    text = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+    config_path.write_text(text, encoding="utf-8")
 
 
 def _append_bpe_merges(
@@ -77,23 +78,13 @@ def _append_bpe_merges(
 ) -> None:
     """continued_bpe: append new byte-level vocab entries and merges after every existing ID."""
     data: dict[str, Any] = json.loads(tokenizer_path.read_text(encoding="utf-8"))
-    model = data["model"]
-    model_vocab: dict[str, int] = model["vocab"]
-    merges: list[Any] = model["merges"]
-    merges_as_lists = bool(merges) and isinstance(merges[0], list)
-    next_id = _max_id(data) + 1
-    for left, right in vocab.merges:
-        merged = left + right
-        if merged in model_vocab:
-            continue
-        if left not in model_vocab or right not in model_vocab:
-            result.notes.append(f"skipped merge with missing part: {left!r} + {right!r}")
-            continue
-        model_vocab[merged] = next_id
-        text = bytelevel_to_text(merged)
-        result.new_tokens[text if text is not None else merged] = next_id
-        next_id += 1
-        merges.append([left, right] if merges_as_lists else f"{left} {right}")
+    added = append_bytelevel_merges(data, vocab.merges)
+    skipped = len(vocab.merges) - len(added)
+    if skipped:
+        result.notes.append(f"{skipped} merges skipped (already present or missing a part)")
+    for piece, token_id in added.items():
+        text = bytelevel_to_text(piece)
+        result.new_tokens[text if text is not None else piece] = token_id
     tokenizer_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
@@ -135,8 +126,28 @@ def merge_byte_level(
                 continue
             to_add.append(token.text)
     if add_fallback_chars:
-        for char in assigned_bengali_chars():
-            if char not in to_add and not _is_single_token(merged_backend, char):
+        guard_chars = assigned_bengali_chars()
+        if vocab.strategy == "direct_add":
+            # The normalizer keeps ZWJ in `র‍্য` and ZWNJ away from a hasanta; Qwen splits
+            # each into two partial-byte tokens (measured: the only fallback tokens left on
+            # the benchmarks after direct_add came from the ZWJ in `র‍্য`).
+            guard_chars += ["\u200d", "\u200c"]
+        for char in guard_chars:
+            if char in to_add:
+                continue
+            # direct_add: every Bengali character becomes an added token, so no Bengali text
+            # is left for byte-level BPE to cut into partial bytes. Measured on the
+            # benchmarks (Qwen2.5, 257 mined pieces): fertility 4.58 -> 4.46 and Bengali
+            # byte fallback 16.16% -> 0.00%. continued_bpe: only characters that are still
+            # several tokens, because single-character added tokens would split the
+            # multi-character chunks its merges are built for (`ের` = `ে` + `র`).
+            # continued_bpe: also skip a character that a new merged token contains
+            # (` ঝ`, `্ঘ`, `াঁ`): as an added token it would cut that token apart.
+            if vocab.strategy == "continued_bpe" and any(
+                char in text for text in result.new_tokens
+            ):
+                continue
+            if vocab.strategy == "direct_add" or not _is_single_token(merged_backend, char):
                 to_add.append(char)
                 result.fallback_chars_added.append(char)
     if to_add:
@@ -152,6 +163,7 @@ def merge_byte_level(
 
     merged.save_pretrained(str(output_dir))
     set_fast_tokenizer_class(output_dir)
+    result.in_memory = merged
     return result
 
 
