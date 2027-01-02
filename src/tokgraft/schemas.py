@@ -101,10 +101,111 @@ class AuditSummary(TokgraftBaseModel):
     skipped_models: dict[str, str] = Field(default_factory=dict)
 
 
+# ---------------------------------------------------------------------------
+# Phase 2: mining and vocabulary surgery
+# ---------------------------------------------------------------------------
+
+MiningStrategy = Literal["continued_bpe", "direct_add"]
+
+
+class MinedToken(TokgraftBaseModel):
+    """One mined Bengali piece, stored in normalized (NFC) form.
+
+    `score` is the estimated number of tokens the piece saves on the corpus for
+    `direct_add`, and the merge rank (lower means learned earlier) for `continued_bpe`.
+    """
+
+    text: str = Field(min_length=1)
+    score: float
+
+
+class MinedVocabulary(TokgraftBaseModel):
+    """Output of `tokgraft mine`: new Bengali pieces (and merges) for one base tokenizer."""
+
+    base_model_id: str = Field(min_length=1)
+    tokenizer_family: TokenizerFamily
+    strategy: MiningStrategy
+    requested_tokens: int = Field(ge=1)
+    actual_tokens: int = Field(ge=0)
+    tokens: list[MinedToken] = Field(default_factory=list)
+    merges: list[tuple[str, str]] = Field(default_factory=list)
+    skipped_existing_count: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _validate_counts(self) -> MinedVocabulary:
+        if self.actual_tokens != len(self.tokens):
+            msg = "actual_tokens must equal len(tokens)"
+            raise ValueError(msg)
+        if self.actual_tokens > self.requested_tokens:
+            msg = "actual_tokens cannot exceed requested_tokens"
+            raise ValueError(msg)
+        texts = [t.text for t in self.tokens]
+        if len(set(texts)) != len(texts):
+            msg = "tokens must not contain duplicates"
+            raise ValueError(msg)
+        if self.strategy == "direct_add" and self.merges:
+            msg = "direct_add vocabularies must not carry merges"
+            raise ValueError(msg)
+        return self
+
+
+class SafetyCheckResult(TokgraftBaseModel):
+    """Post-surgery invariants checked on the reloaded merged tokenizer."""
+
+    special_tokens_preserved: bool
+    chat_template_preserved: bool
+    round_trip_passed: bool
+    unreachable_tokens: list[str] = Field(default_factory=list)
+    bengali_byte_fallback_rate: float = Field(ge=0.0, le=100.0)
+    passed: bool
+    details: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_passed(self) -> SafetyCheckResult:
+        expected = (
+            self.special_tokens_preserved
+            and self.chat_template_preserved
+            and self.round_trip_passed
+            and not self.unreachable_tokens
+        )
+        if self.passed != expected:
+            msg = "passed must be True exactly when every safety check passed"
+            raise ValueError(msg)
+        return self
+
+
+class MergeReport(TokgraftBaseModel):
+    """Output of `tokgraft merge`: what was added and whether the result is safe."""
+
+    base_model_id: str = Field(min_length=1)
+    output_dir: str = Field(min_length=1)
+    tokenizer_family: TokenizerFamily
+    strategy: MiningStrategy
+    base_vocab_size: int = Field(ge=1)
+    new_vocab_size: int = Field(ge=1)
+    added_token_count: int = Field(ge=0)
+    safety: SafetyCheckResult
+    before_audit: ModelAuditReport | None = None
+    after_audit: ModelAuditReport | None = None
+    notes: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_sizes(self) -> MergeReport:
+        if self.new_vocab_size != self.base_vocab_size + self.added_token_count:
+            msg = "new_vocab_size must equal base_vocab_size + added_token_count"
+            raise ValueError(msg)
+        return self
+
+
 __all__ = [
     "AuditSummary",
+    "MergeReport",
+    "MinedToken",
+    "MinedVocabulary",
+    "MiningStrategy",
     "ModelAuditReport",
     "RunEnvironment",
+    "SafetyCheckResult",
     "SliceMetrics",
     "TokgraftBaseModel",
     "TokenizerFamily",

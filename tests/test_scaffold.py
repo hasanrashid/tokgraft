@@ -91,8 +91,6 @@ def test_cli_profile_help() -> None:
 @pytest.mark.parametrize(
     ("command", "expected_phase"),
     [
-        ("mine", "Phase 2"),
-        ("merge", "Phase 2"),
         ("init-embed", "Phase 3"),
     ],
 )

@@ -1,0 +1,885 @@
+{
+  "versions": {
+    "transformers": "5.27.1",
+    "tokenizers": "0.23.3"
+  },
+  "benchmarks_nfc": true,
+  "distinct_conjuncts": 99,
+  "conjunct_occurrences": 265,
+  "conjunct_list": [
+    "ক্ষ্ণ",
+    "ক্ষ্ম",
+    "চ্ছ্ব",
+    "জ্জ্ব",
+    "ত্ত্ব",
+    "ন্ত্র",
+    "ন্দ্র",
+    "ম্প্র",
+    "স্ট্র",
+    "স্ত্র",
+    "স্থ্য",
+    "ড়্গ",
+    "র‍্য",
+    "ক্ত",
+    "ক্র",
+    "ক্ল",
+    "ক্ষ",
+    "গ্ধ",
+    "গ্য",
+    "গ্র",
+    "ঙ্ক",
+    "ঙ্গ",
+    "চ্চ",
+    "চ্ছ",
+    "জ্ঞ",
+    "জ্ব",
+    "জ্য",
+    "ঞ্চ",
+    "ঞ্জ",
+    "ঞ্ঝ",
+    "ট্র",
+    "ড্ড",
+    "ণ্ড",
+    "ণ্ণ",
+    "ণ্য",
+    "ত্ব",
+    "ত্ম",
+    "ত্য",
+    "ত্র",
+    "থ্য",
+    "দ্দ",
+    "দ্ধ",
+    "দ্ভ",
+    "দ্য",
+    "দ্র",
+    "ধ্ব",
+    "ধ্য",
+    "ন্ট",
+    "ন্ড",
+    "ন্ত",
+    "ন্থ",
+    "ন্দ",
+    "ন্ধ",
+    "ন্ন",
+    "ন্ব",
+    "ন্ম",
+    "ন্য",
+    "প্ত",
+    "প্র",
+    "ফ্য",
+    "ব্ধ",
+    "ব্য",
+    "ম্ব",
+    "ম্ভ",
+    "ম্য",
+    "ম্ল",
+    "র্গ",
+    "র্ঘ",
+    "র্জ",
+    "র্ড",
+    "র্ত",
+    "র্থ",
+    "র্দ",
+    "র্ব",
+    "র্ভ",
+    "র্ম",
+    "র্য",
+    "র্শ",
+    "ল্প",
+    "ল্য",
+    "ল্ল",
+    "শ্চ",
+    "শ্ব",
+    "শ্র",
+    "ষ্ট",
+    "ষ্ঠ",
+    "ষ্প",
+    "স্ক",
+    "স্ট",
+    "স্ত",
+    "স্থ",
+    "স্ন",
+    "স্প",
+    "স্ফ",
+    "স্ব",
+    "স্য",
+    "হ্ণ",
+    "হ্ব",
+    "হ্য"
+  ],
+  "skipped_models": {
+    "meta-llama/Meta-Llama-3-8B": "Not run: no HF_TOKEN (Hasan chose Qwen only)."
+  },
+  "models": {
+    "Qwen/Qwen2.5-1.5B": {
+      "tokenizer_class": "Qwen2Tokenizer",
+      "baseline": {
+        "tokens": 3886,
+        "words": 502,
+        "fertility": 7.741,
+        "conjuncts": 265,
+        "intact_conjuncts": 0,
+        "cir_percent": 0.0,
+        "space_only_tokens": 0,
+        "roundtrip_failures": []
+      },
+      "baseline_probes": {
+        "ক্ষমা": [
+          "ক",
+          "্�",
+          "�",
+          "ম",
+          "া"
+        ],
+        " ক্ষমা": [
+          " �",
+          "�",
+          "্�",
+          "�",
+          "ম",
+          "া"
+        ],
+        "লক্ষ্য": [
+          "ল",
+          "ক",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        " লক্ষ্য": [
+          " �",
+          "�",
+          "ক",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        "সূক্ষ্ম": [
+          "স",
+          "�",
+          "�",
+          "ক",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        "রাষ্ট্র": [
+          "র",
+          "া�",
+          "�",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        "ক্ষ": [
+          "ক",
+          "্�",
+          "�"
+        ],
+        "বাংলা ভাষা": [
+          "ব",
+          "া�",
+          "�",
+          "ল",
+          "া",
+          " �",
+          "�",
+          "া�",
+          "�",
+          "া"
+        ]
+      },
+      "A_added_tokens_normalized_true": {
+        "normalized": true,
+        "tokenizer_class_reloaded": "Qwen2Tokenizer",
+        "conjuncts_requested": 99,
+        "conjuncts_already_in_vocab": [],
+        "tokens_added": 99,
+        "len_before": 151665,
+        "len_after_reload": 151764,
+        "new_ids_min": 151665,
+        "new_ids_max": 151763,
+        "new_ids_contiguous_after_old_vocab": true,
+        "special_ids_unchanged": true,
+        "chat_template_unchanged": true,
+        "ids_in_memory_equal_reloaded": true,
+        "first_line_differing_after_reload": null,
+        "ids_raw_tokenizer_json_equal_reloaded": true,
+        "in_memory": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "after_reload": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "probes_after_reload": {
+          "ক্ষমা": [
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          " ক্ষমা": [
+            " ",
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          "লক্ষ্য": [
+            "ল",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          " লক্ষ্য": [
+            " �",
+            "�",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          "সূক্ষ্ম": [
+            "স",
+            "�",
+            "�",
+            "ক্ষ্ম"
+          ],
+          "রাষ্ট্র": [
+            "র",
+            "া",
+            "ষ্ট",
+            "্�",
+            "�"
+          ],
+          "ক্ষ": [
+            "ক্ষ"
+          ],
+          "বাংলা ভাষা": [
+            "ব",
+            "া�",
+            "�",
+            "ল",
+            "া",
+            " �",
+            "�",
+            "া�",
+            "�",
+            "া"
+          ]
+        }
+      },
+      "A_added_tokens_normalized_false": {
+        "normalized": false,
+        "tokenizer_class_reloaded": "Qwen2Tokenizer",
+        "conjuncts_requested": 99,
+        "conjuncts_already_in_vocab": [],
+        "tokens_added": 99,
+        "len_before": 151665,
+        "len_after_reload": 151764,
+        "new_ids_min": 151665,
+        "new_ids_max": 151763,
+        "new_ids_contiguous_after_old_vocab": true,
+        "special_ids_unchanged": true,
+        "chat_template_unchanged": true,
+        "ids_in_memory_equal_reloaded": true,
+        "first_line_differing_after_reload": null,
+        "ids_raw_tokenizer_json_equal_reloaded": true,
+        "in_memory": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "after_reload": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "probes_after_reload": {
+          "ক্ষমা": [
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          " ক্ষমা": [
+            " ",
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          "লক্ষ্য": [
+            "ল",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          " লক্ষ্য": [
+            " �",
+            "�",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          "সূক্ষ্ম": [
+            "স",
+            "�",
+            "�",
+            "ক্ষ্ম"
+          ],
+          "রাষ্ট্র": [
+            "র",
+            "া",
+            "ষ্ট",
+            "্�",
+            "�"
+          ],
+          "ক্ষ": [
+            "ক্ষ"
+          ],
+          "বাংলা ভাষা": [
+            "ব",
+            "া�",
+            "�",
+            "ল",
+            "া",
+            " �",
+            "�",
+            "া�",
+            "�",
+            "া"
+          ]
+        }
+      },
+      "B_tokenizer_json_edits": {
+        "split_patterns_edited": 1,
+        "raw_tokenizer_json": {
+          "pre_tokenizer_chunks_for_ক্ষমা": [
+            "à¦ķà§įà¦·à¦®à¦¾"
+          ],
+          "zwnj_removed": true
+        },
+        "loaders": {
+          "AutoTokenizer": {
+            "class": "Qwen2Tokenizer",
+            "normalizer": {
+              "type": "NFC"
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķ",
+              "à§įà¦·à¦®",
+              "à¦¾"
+            ],
+            "zwnj_removed": false,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ]
+          },
+          "PreTrainedTokenizerFast": {
+            "class": "TokenizersBackend",
+            "normalizer": {
+              "type": "Sequence",
+              "normalizers": [
+                {
+                  "type": "NFC"
+                },
+                {
+                  "type": "Replace",
+                  "pattern": {
+                    "String": "‌"
+                  },
+                  "content": ""
+                }
+              ]
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķà§įà¦·à¦®à¦¾"
+            ],
+            "zwnj_removed": true,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ]
+          },
+          "PreTrainedTokenizerFast(tokenizer_file=...)": {
+            "class": "TokenizersBackend",
+            "normalizer": {
+              "type": "Sequence",
+              "normalizers": [
+                {
+                  "type": "NFC"
+                },
+                {
+                  "type": "Replace",
+                  "pattern": {
+                    "String": "‌"
+                  },
+                  "content": ""
+                }
+              ]
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķà§įà¦·à¦®à¦¾"
+            ],
+            "zwnj_removed": true,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ]
+          },
+          "AutoTokenizer + tokenizer_class=PreTrainedTokenizerFast": {
+            "class": "TokenizersBackend",
+            "normalizer": {
+              "type": "Sequence",
+              "normalizers": [
+                {
+                  "type": "NFC"
+                },
+                {
+                  "type": "Replace",
+                  "pattern": {
+                    "String": "‌"
+                  },
+                  "content": ""
+                }
+              ]
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķà§įà¦·à¦®à¦¾"
+            ],
+            "zwnj_removed": true,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ],
+            "special_ids_unchanged": true,
+            "chat_template_unchanged": true,
+            "chat_template_ids_unchanged": true
+          }
+        }
+      }
+    },
+    "Qwen/Qwen3-1.7B": {
+      "tokenizer_class": "Qwen2Tokenizer",
+      "baseline": {
+        "tokens": 3886,
+        "words": 502,
+        "fertility": 7.741,
+        "conjuncts": 265,
+        "intact_conjuncts": 0,
+        "cir_percent": 0.0,
+        "space_only_tokens": 0,
+        "roundtrip_failures": []
+      },
+      "baseline_probes": {
+        "ক্ষমা": [
+          "ক",
+          "্�",
+          "�",
+          "ম",
+          "া"
+        ],
+        " ক্ষমা": [
+          " �",
+          "�",
+          "্�",
+          "�",
+          "ম",
+          "া"
+        ],
+        "লক্ষ্য": [
+          "ল",
+          "ক",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        " লক্ষ্য": [
+          " �",
+          "�",
+          "ক",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        "সূক্ষ্ম": [
+          "স",
+          "�",
+          "�",
+          "ক",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        "রাষ্ট্র": [
+          "র",
+          "া�",
+          "�",
+          "্�",
+          "�",
+          "্�",
+          "�"
+        ],
+        "ক্ষ": [
+          "ক",
+          "্�",
+          "�"
+        ],
+        "বাংলা ভাষা": [
+          "ব",
+          "া�",
+          "�",
+          "ল",
+          "া",
+          " �",
+          "�",
+          "া�",
+          "�",
+          "া"
+        ]
+      },
+      "A_added_tokens_normalized_true": {
+        "normalized": true,
+        "tokenizer_class_reloaded": "Qwen2Tokenizer",
+        "conjuncts_requested": 99,
+        "conjuncts_already_in_vocab": [],
+        "tokens_added": 99,
+        "len_before": 151669,
+        "len_after_reload": 151768,
+        "new_ids_min": 151669,
+        "new_ids_max": 151767,
+        "new_ids_contiguous_after_old_vocab": true,
+        "special_ids_unchanged": true,
+        "chat_template_unchanged": true,
+        "ids_in_memory_equal_reloaded": true,
+        "first_line_differing_after_reload": null,
+        "ids_raw_tokenizer_json_equal_reloaded": true,
+        "in_memory": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "after_reload": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "probes_after_reload": {
+          "ক্ষমা": [
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          " ক্ষমা": [
+            " ",
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          "লক্ষ্য": [
+            "ল",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          " লক্ষ্য": [
+            " �",
+            "�",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          "সূক্ষ্ম": [
+            "স",
+            "�",
+            "�",
+            "ক্ষ্ম"
+          ],
+          "রাষ্ট্র": [
+            "র",
+            "া",
+            "ষ্ট",
+            "্�",
+            "�"
+          ],
+          "ক্ষ": [
+            "ক্ষ"
+          ],
+          "বাংলা ভাষা": [
+            "ব",
+            "া�",
+            "�",
+            "ল",
+            "া",
+            " �",
+            "�",
+            "া�",
+            "�",
+            "া"
+          ]
+        }
+      },
+      "A_added_tokens_normalized_false": {
+        "normalized": false,
+        "tokenizer_class_reloaded": "Qwen2Tokenizer",
+        "conjuncts_requested": 99,
+        "conjuncts_already_in_vocab": [],
+        "tokens_added": 99,
+        "len_before": 151669,
+        "len_after_reload": 151768,
+        "new_ids_min": 151669,
+        "new_ids_max": 151767,
+        "new_ids_contiguous_after_old_vocab": true,
+        "special_ids_unchanged": true,
+        "chat_template_unchanged": true,
+        "ids_in_memory_equal_reloaded": true,
+        "first_line_differing_after_reload": null,
+        "ids_raw_tokenizer_json_equal_reloaded": true,
+        "in_memory": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "after_reload": {
+          "tokens": 3318,
+          "words": 502,
+          "fertility": 6.6096,
+          "conjuncts": 265,
+          "intact_conjuncts": 265,
+          "cir_percent": 100.0,
+          "space_only_tokens": 47,
+          "roundtrip_failures": []
+        },
+        "probes_after_reload": {
+          "ক্ষমা": [
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          " ক্ষমা": [
+            " ",
+            "ক্ষ",
+            "ম",
+            "া"
+          ],
+          "লক্ষ্য": [
+            "ল",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          " লক্ষ্য": [
+            " �",
+            "�",
+            "ক্ষ",
+            "্�",
+            "�"
+          ],
+          "সূক্ষ্ম": [
+            "স",
+            "�",
+            "�",
+            "ক্ষ্ম"
+          ],
+          "রাষ্ট্র": [
+            "র",
+            "া",
+            "ষ্ট",
+            "্�",
+            "�"
+          ],
+          "ক্ষ": [
+            "ক্ষ"
+          ],
+          "বাংলা ভাষা": [
+            "ব",
+            "া�",
+            "�",
+            "ল",
+            "া",
+            " �",
+            "�",
+            "া�",
+            "�",
+            "া"
+          ]
+        }
+      },
+      "B_tokenizer_json_edits": {
+        "split_patterns_edited": 1,
+        "raw_tokenizer_json": {
+          "pre_tokenizer_chunks_for_ক্ষমা": [
+            "à¦ķà§įà¦·à¦®à¦¾"
+          ],
+          "zwnj_removed": true
+        },
+        "loaders": {
+          "AutoTokenizer": {
+            "class": "Qwen2Tokenizer",
+            "normalizer": {
+              "type": "NFC"
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķ",
+              "à§įà¦·à¦®",
+              "à¦¾"
+            ],
+            "zwnj_removed": false,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ]
+          },
+          "PreTrainedTokenizerFast": {
+            "class": "TokenizersBackend",
+            "normalizer": {
+              "type": "Sequence",
+              "normalizers": [
+                {
+                  "type": "NFC"
+                },
+                {
+                  "type": "Replace",
+                  "pattern": {
+                    "String": "‌"
+                  },
+                  "content": ""
+                }
+              ]
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķà§įà¦·à¦®à¦¾"
+            ],
+            "zwnj_removed": true,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ]
+          },
+          "PreTrainedTokenizerFast(tokenizer_file=...)": {
+            "class": "TokenizersBackend",
+            "normalizer": {
+              "type": "Sequence",
+              "normalizers": [
+                {
+                  "type": "NFC"
+                },
+                {
+                  "type": "Replace",
+                  "pattern": {
+                    "String": "‌"
+                  },
+                  "content": ""
+                }
+              ]
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķà§įà¦·à¦®à¦¾"
+            ],
+            "zwnj_removed": true,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ]
+          },
+          "AutoTokenizer + tokenizer_class=PreTrainedTokenizerFast": {
+            "class": "TokenizersBackend",
+            "normalizer": {
+              "type": "Sequence",
+              "normalizers": [
+                {
+                  "type": "NFC"
+                },
+                {
+                  "type": "Replace",
+                  "pattern": {
+                    "String": "‌"
+                  },
+                  "content": ""
+                }
+              ]
+            },
+            "pre_tokenizer_chunks_for_ক্ষমা": [
+              "à¦ķà§įà¦·à¦®à¦¾"
+            ],
+            "zwnj_removed": true,
+            "pieces_for_ক্ষমা": [
+              "ক",
+              "্�",
+              "�",
+              "ম",
+              "া"
+            ],
+            "special_ids_unchanged": true,
+            "chat_template_unchanged": true,
+            "chat_template_ids_unchanged": true
+          }
+        }
+      }
+    }
+  }
+}
